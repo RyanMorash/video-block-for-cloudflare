@@ -354,6 +354,202 @@ class AttachmentSyncTest extends VBFC_TestCase {
 		$this->assertGreaterThan( 0, (int) get_post_meta( $id, '_vbfc_synced_at', true ), 'A failed item moves to the back of the queue' );
 	}
 
+	/**
+	 * Raw value of the on_ready() mutex row (null when free).
+	 *
+	 * @param int $id Attachment id.
+	 * @return string|null
+	 */
+	private function ready_lock( $id ) {
+		global $wpdb;
+		return $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s", Attachment_Sync::READY_LOCK_PREFIX . $id ) );
+	}
+
+	/**
+	 * Plant an on_ready() mutex row as another request would.
+	 *
+	 * @param int $id    Attachment id.
+	 * @param int $taken Unix time the lock was taken.
+	 */
+	private function plant_ready_lock( $id, $taken ) {
+		global $wpdb;
+		$wpdb->query( $wpdb->prepare( "REPLACE INTO {$wpdb->options} ( option_name, option_value, autoload ) VALUES ( %s, %s, 'no' )", Attachment_Sync::READY_LOCK_PREFIX . $id, $taken . ':other' ) );
+	}
+
+	public function test_on_ready_releases_lock_and_clears_safety_net_on_success() {
+		$id = $this->processing_attachment();
+		$this->on_ready( $id );
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_ready_uid', true ) );
+		$this->assertNull( $this->ready_lock( $id ), 'The mutex is released' );
+		$this->assertFalse( wp_next_scheduled( Attachment_Sync::RETRY_READY_HOOK, array( $id ) ), 'No retry is left behind after success' );
+		$this->assertFalse( metadata_exists( 'post', $id, '_vbfc_ready_attempts' ) );
+	}
+
+	public function test_on_ready_busy_lock_schedules_retry_instead_of_dropping_work() {
+		$this->configure(
+			array(
+				'auto_captions'     => true,
+				'captions_language' => 'en',
+			)
+		);
+		$id = $this->processing_attachment();
+		update_post_meta( $id, '_vbfc_status', 'ready' );
+		$this->plant_ready_lock( $id, time() );
+
+		$this->on_ready( $id );
+		$this->assertSame( 0, CF_Mock::count(), 'Another request holds the mutex' );
+		$this->assertSame( '', (string) get_post_meta( $id, '_vbfc_ready_uid', true ) );
+		$next = wp_next_scheduled( Attachment_Sync::RETRY_READY_HOOK, array( $id ) );
+		$this->assertNotFalse( $next, 'A retry is queued in case the holder never finishes' );
+		$this->assertGreaterThanOrEqual( time() + Attachment_Sync::READY_LOCK_TTL, $next, 'The retry runs after the mutex expires' );
+
+		// The holder died: once its mutex expired the retry does the work.
+		$this->plant_ready_lock( $id, time() - Attachment_Sync::READY_LOCK_TTL - 1 );
+		do_action( Attachment_Sync::RETRY_READY_HOOK, $id );
+		$this->assertSame( 1, CF_Mock::count( 'POST', '#/captions/en/generate$#' ) );
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_ready_uid', true ) );
+		$this->assertNull( $this->ready_lock( $id ) );
+	}
+
+	public function test_on_ready_crash_is_recovered_by_safety_net_retry() {
+		$this->configure(
+			array(
+				'auto_captions'     => true,
+				'captions_language' => 'en',
+			)
+		);
+		$id = $this->processing_attachment();
+		update_post_meta( $id, '_vbfc_status', 'ready' );
+
+		// Simulate the request dying (PHP timeout, fatal) half way through.
+		CF_Mock::respond(
+			'POST',
+			'#/captions/en/generate$#',
+			200,
+			static function () {
+				throw new RuntimeException( 'request killed' );
+			},
+			array(),
+			1
+		);
+		$fired = 0;
+		add_action(
+			'vbfc_video_ready',
+			static function () use ( &$fired ) {
+				++$fired;
+			}
+		);
+		try {
+			$this->on_ready( $id );
+			$this->fail( 'The simulated crash propagates' );
+		} catch ( RuntimeException $e ) {
+			$this->assertSame( 'request killed', $e->getMessage() );
+		}
+
+		$this->assertSame( '', (string) get_post_meta( $id, '_vbfc_ready_uid', true ) );
+		$this->assertNotNull( $this->ready_lock( $id ), 'A crashed holder leaves its mutex behind' );
+		$this->assertNotFalse( wp_next_scheduled( Attachment_Sync::RETRY_READY_HOOK, array( $id ) ), 'The retry was queued before the work started' );
+		$this->assertSame( 0, $fired );
+
+		// Webhook redelivery while the dead holder's mutex is still fresh: no work, retry kept.
+		CF_Mock::reset();
+		$this->on_ready( $id );
+		$this->assertSame( 0, CF_Mock::count() );
+		$this->assertNotFalse( wp_next_scheduled( Attachment_Sync::RETRY_READY_HOOK, array( $id ) ) );
+
+		// The mutex expires; the queued retry completes every side effect.
+		global $wpdb;
+		$wpdb->update( $wpdb->options, array( 'option_value' => ( time() - Attachment_Sync::READY_LOCK_TTL - 1 ) . ':dead' ), array( 'option_name' => Attachment_Sync::READY_LOCK_PREFIX . $id ) );
+		do_action( Attachment_Sync::RETRY_READY_HOOK, $id );
+
+		$this->assertSame( 1, CF_Mock::count( 'POST', '#/captions/en/generate$#' ) );
+		$this->assertSame( 1, $fired, 'vbfc_video_ready still fires for the uid' );
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_ready_uid', true ) );
+		$this->assertNull( $this->ready_lock( $id ) );
+		$this->assertFalse( wp_next_scheduled( Attachment_Sync::RETRY_READY_HOOK, array( $id ) ) );
+	}
+
+	public function test_on_ready_does_not_refire_action_on_retry() {
+		$id = $this->processing_attachment( array( 'privacy' => Privacy::PRIVATE ) );
+		update_post_meta( $id, '_vbfc_require_signed', false );
+		update_post_meta( $id, '_vbfc_status', 'ready' );
+		CF_Mock::respond( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#', 429, self::rate_limited(), array( 'Retry-After' => '120' ), 1 );
+		$fired = 0;
+		add_action(
+			'vbfc_video_ready',
+			static function () use ( &$fired ) {
+				++$fired;
+			}
+		);
+
+		$this->on_ready( $id );
+		$this->assertSame( 1, $fired, 'Fires on the first run even when a remote step must be retried' );
+		$next = wp_next_scheduled( Attachment_Sync::RETRY_READY_HOOK, array( $id ) );
+		$this->assertNotFalse( $next );
+		$this->assertGreaterThanOrEqual( time() + 5 * MINUTE_IN_SECONDS - 5, $next, 'The backoff retry replaces the safety net' );
+		$this->assertNull( $this->ready_lock( $id ) );
+
+		do_action( Attachment_Sync::RETRY_READY_HOOK, $id );
+		$this->assertSame( 1, $fired );
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_ready_uid', true ) );
+	}
+
+	public function test_on_ready_gives_up_after_repeated_crashes() {
+		$id = $this->processing_attachment();
+		update_post_meta(
+			$id,
+			'_vbfc_ready_attempts',
+			array(
+				'uid'      => CF_Mock::UID_READY,
+				'count'    => Attachment_Sync::MAX_READY_ATTEMPTS,
+				'notified' => true,
+			)
+		);
+		$this->on_ready( $id );
+		$this->assertSame( 0, CF_Mock::count(), 'No more remote calls once the attempts are used up' );
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_ready_uid', true ) );
+		$this->assertFalse( wp_next_scheduled( Attachment_Sync::RETRY_READY_HOOK, array( $id ) ) );
+	}
+
+	public function test_poll_backoff_reset_when_no_work_remains() {
+		update_option( 'vbfc_poll_backoff', HOUR_IN_SECONDS, false );
+		wp_clear_scheduled_hook( 'vbfc_poll_processing' );
+		Attachment_Sync::poll_processing();
+		$this->assertFalse( get_option( 'vbfc_poll_backoff' ), 'Stopping clears the backoff' );
+		$this->assertFalse( wp_next_scheduled( 'vbfc_poll_processing' ) );
+
+		// A later single failure starts from the minimum delay, not an hour.
+		$id = $this->create_stream_attachment( CF_Mock::UID_PROCESSING, array(), CF_Mock::video( CF_Mock::UID_PROCESSING, 'processing' ) );
+		update_post_meta( $id, '_vbfc_synced_at', 0 );
+		wp_clear_scheduled_hook( 'vbfc_poll_processing' );
+		CF_Mock::reset();
+		CF_Mock::respond( 'GET', '#^/stream/' . CF_Mock::UID_PROCESSING . '$#', 503, self::rate_limited() );
+		Attachment_Sync::poll_processing();
+		$next = wp_next_scheduled( 'vbfc_poll_processing' );
+		$this->assertNotFalse( $next );
+		$this->assertLessThanOrEqual( time() + 125, $next );
+	}
+
+	public function test_poll_does_not_back_off_when_progress_was_made() {
+		$ok   = $this->create_stream_attachment( CF_Mock::UID_PROCESSING, array(), CF_Mock::video( CF_Mock::UID_PROCESSING, 'processing' ) );
+		$fail = $this->create_stream_attachment( CF_Mock::UID_CLIP, array(), CF_Mock::video( CF_Mock::UID_CLIP, 'processing' ) );
+		update_post_meta( $ok, '_vbfc_synced_at', 0 );
+		update_post_meta( $fail, '_vbfc_synced_at', 0 );
+		update_option( 'vbfc_poll_backoff', 1800, false );
+		wp_clear_scheduled_hook( 'vbfc_poll_processing' );
+		CF_Mock::reset();
+		CF_Mock::set_video( CF_Mock::UID_PROCESSING, 'processing' );
+		CF_Mock::respond( 'GET', '#^/stream/' . CF_Mock::UID_CLIP . '$#', 429, self::rate_limited(), array( 'Retry-After' => '90' ) );
+
+		Attachment_Sync::poll_processing();
+
+		$this->assertFalse( get_option( 'vbfc_poll_backoff' ), 'A poll that made progress resets the backoff' );
+		$next = wp_next_scheduled( 'vbfc_poll_processing' );
+		$this->assertNotFalse( $next );
+		$this->assertGreaterThanOrEqual( time() + 85, $next, 'Retry-After is honoured' );
+		$this->assertLessThanOrEqual( time() + 95, $next, 'No exponential backoff while syncs succeed' );
+	}
+
 	public function test_processing_timeout_applies_to_every_state() {
 		$id = $this->create_stream_attachment( CF_Mock::UID_PROCESSING, array(), CF_Mock::video( CF_Mock::UID_PROCESSING, 'processing' ) );
 		update_post_meta( $id, '_vbfc_synced_at', 0 );

@@ -56,7 +56,7 @@ function vbfc_uninstall_site() {
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 	$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( 'vbfc_lock_' ) . '%' ) );
 
-	$hooks = array( 'vbfc_daily', 'vbfc_poll_processing', 'vbfc_promote_attachment', 'vbfc_retry_ready', 'vbfc_reconcile_privacy', 'vbfc_push_attachment_meta', 'vbfc_warm_playlist_cache' );
+	$hooks = array( 'vbfc_daily', 'vbfc_poll_processing', 'vbfc_promote_attachment', 'vbfc_retry_ready', 'vbfc_reconcile_privacy', 'vbfc_push_attachment_meta', 'vbfc_warm_playlist_cache', 'vbfc_protect_original' );
 	foreach ( $hooks as $hook ) {
 		wp_clear_scheduled_hook( $hook );
 		if ( function_exists( 'wp_unschedule_hook' ) ) {

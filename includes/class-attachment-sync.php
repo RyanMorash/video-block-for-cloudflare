@@ -80,6 +80,22 @@ final class Attachment_Sync {
 	const MAX_READY_ATTEMPTS = 5;
 
 	/**
+	 * Option-name prefix of the on_ready() mutex (one row per attachment; the
+	 * `vbfc_lock_` prefix is cleaned up on uninstall).
+	 *
+	 * @var string
+	 */
+	const READY_LOCK_PREFIX = 'vbfc_lock_ready_';
+
+	/**
+	 * Seconds after which an on_ready() mutex is considered abandoned (its
+	 * holder crashed or timed out) and may be taken over.
+	 *
+	 * @var int
+	 */
+	const READY_LOCK_TTL = 5 * MINUTE_IN_SECONDS;
+
+	/**
 	 * Stop polling videos that stay in a processing state this long.
 	 *
 	 * @var int
@@ -628,6 +644,7 @@ final class Attachment_Sync {
 	 */
 	public static function poll_processing(): void {
 		if ( ! Status::has_credentials() ) {
+			delete_option( 'vbfc_poll_backoff' );
 			return;
 		}
 
@@ -701,12 +718,16 @@ final class Attachment_Sync {
 		}
 
 		if ( ! $reschedule ) {
+			// No work left: the next poll (new upload, daily) starts fresh.
+			delete_option( 'vbfc_poll_backoff' );
 			return;
 		}
 
-		if ( $successes > 0 && 0 === $retry_after ) {
+		if ( $successes > 0 ) {
+			// Progress was made: keep polling at the normal pace (honouring a
+			// Retry-After from the calls that failed) and reset the backoff.
 			delete_option( 'vbfc_poll_backoff' );
-			self::schedule_poll( 60 );
+			self::schedule_poll( max( 60, $retry_after ) );
 			return;
 		}
 
@@ -735,6 +756,12 @@ final class Attachment_Sync {
 	 * Runs once per uid; steps that fail with a temporary error (rate limit,
 	 * outage) are retried later, up to MAX_READY_ATTEMPTS times.
 	 *
+	 * Crash-safe: an atomic per-attachment mutex lets only one request (webhook,
+	 * poll, retry) do the work, and a retry is scheduled *before* any work starts,
+	 * so if the lock holder dies (PHP timeout, fatal) the retry runs once the
+	 * mutex has expired and nothing is dropped. Each started run counts as an
+	 * attempt, so a run that keeps crashing cannot loop forever.
+	 *
 	 * @param int $id Attachment id.
 	 * @return void
 	 */
@@ -748,16 +775,42 @@ final class Attachment_Sync {
 			return;
 		}
 
-		// Webhook and polling can race; let one of them do the work.
-		$lock = 'vbfc_ready_lock_' . $id;
-		if ( get_transient( $lock ) ) {
+		// Webhook and polling can race; let one of them do the work. If another
+		// request holds the mutex, make sure a retry exists in case it never
+		// finishes (the retry is a no-op once _vbfc_ready_uid is set).
+		$token = self::acquire_ready_lock( $id );
+		if ( '' === $token ) {
+			self::ensure_ready_retry( $id, self::READY_LOCK_TTL + MINUTE_IN_SECONDS );
 			return;
 		}
-		set_transient( $lock, $uid, 2 * MINUTE_IN_SECONDS );
 
-		$attempts = get_post_meta( $id, '_vbfc_ready_attempts', true );
-		$attempts = is_array( $attempts ) && ( $attempts['uid'] ?? '' ) === $uid ? (int) ( $attempts['count'] ?? 0 ) : 0;
-		$first    = 0 === $attempts;
+		// Re-check under the mutex: the previous holder may have just finished.
+		wp_cache_delete( $id, 'post_meta' );
+		if ( get_post_meta( $id, '_vbfc_ready_uid', true ) === $uid ) {
+			self::release_ready_lock( $id, $token );
+			return;
+		}
+
+		// Safety net before doing any work: if this request dies, the retry
+		// runs after the mutex expires.
+		self::ensure_ready_retry( $id, self::READY_LOCK_TTL + MINUTE_IN_SECONDS );
+
+		$state    = get_post_meta( $id, '_vbfc_ready_attempts', true );
+		$same_uid = is_array( $state ) && ( $state['uid'] ?? '' ) === $uid;
+		$attempts = $same_uid ? (int) ( $state['count'] ?? 0 ) : 0;
+		$notified = $same_uid && ! empty( $state['notified'] );
+
+		// Record the attempt up front so crashed runs count too.
+		$exhausted = $attempts >= self::MAX_READY_ATTEMPTS;
+		update_post_meta(
+			$id,
+			'_vbfc_ready_attempts',
+			array(
+				'uid'      => $uid,
+				'count'    => $attempts + 1,
+				'notified' => $notified,
+			)
+		);
 
 		$failed      = false;
 		$retry_after = 0;
@@ -769,7 +822,9 @@ final class Attachment_Sync {
 			}
 		};
 
-		if ( Status::has_credentials() ) {
+		if ( $exhausted ) {
+			self::log( sprintf( 'Giving up on ready side effects for %s after %d attempts', $uid, $attempts ) );
+		} elseif ( Status::has_credentials() ) {
 			$client = Plugin::instance()->client();
 
 			// Auto-generated captions.
@@ -825,15 +880,37 @@ final class Attachment_Sync {
 			}
 		}
 
-		if ( $failed && $attempts + 1 < self::MAX_READY_ATTEMPTS ) {
+		// Local side effects, once per uid (on the first run that gets here,
+		// even if some remote steps are still to be retried).
+		if ( ! $notified ) {
+			// Chapters now that the duration is known.
+			if ( class_exists( __NAMESPACE__ . '\\Chapters' ) ) {
+				Chapters::update_for_attachment( $id );
+			}
+
+			/**
+			 * Fires when a Stream video becomes ready to stream.
+			 *
+			 * @param int    $id  Attachment id.
+			 * @param string $uid Stream UID.
+			 */
+			do_action( 'vbfc_video_ready', $id, $uid );
+
+			// Persist right away so a later crash does not fire it twice.
 			update_post_meta(
 				$id,
 				'_vbfc_ready_attempts',
 				array(
-					'uid'   => $uid,
-					'count' => $attempts + 1,
+					'uid'      => $uid,
+					'count'    => $attempts + 1,
+					'notified' => true,
 				)
 			);
+		}
+
+		// Replace the safety-net retry with the real outcome.
+		wp_clear_scheduled_hook( self::RETRY_READY_HOOK, array( $id ) );
+		if ( $failed && $attempts + 1 < self::MAX_READY_ATTEMPTS ) {
 			$delay = max( $retry_after, (int) ( 2 ** $attempts ) * 5 * MINUTE_IN_SECONDS );
 			wp_schedule_single_event( time() + $delay, self::RETRY_READY_HOOK, array( $id ) );
 		} else {
@@ -841,24 +918,80 @@ final class Attachment_Sync {
 			delete_post_meta( $id, '_vbfc_ready_attempts' );
 		}
 
-		delete_transient( $lock );
+		self::release_ready_lock( $id, $token );
+	}
 
-		if ( ! $first ) {
-			return;
+	/**
+	 * Schedule a retry_ready() run for an attachment unless one is queued.
+	 *
+	 * @param int $id    Attachment id.
+	 * @param int $delay Seconds from now.
+	 * @return void
+	 */
+	private static function ensure_ready_retry( int $id, int $delay ): void {
+		if ( ! wp_next_scheduled( self::RETRY_READY_HOOK, array( $id ) ) ) {
+			wp_schedule_single_event( time() + max( 1, $delay ), self::RETRY_READY_HOOK, array( $id ) );
 		}
+	}
 
-		// Chapters now that the duration is known.
-		if ( class_exists( __NAMESPACE__ . '\\Chapters' ) ) {
-			Chapters::update_for_attachment( $id );
+	/**
+	 * Take the on_ready() mutex of an attachment (atomic: INSERT IGNORE on the
+	 * unique option name, as Uploader's promote lock and core's
+	 * WP_Upgrader::create_lock() do). An abandoned mutex (older than
+	 * READY_LOCK_TTL) is taken over atomically.
+	 *
+	 * @param int $id Attachment id.
+	 * @return string Lock token ('' if another request holds the mutex).
+	 */
+	private static function acquire_ready_lock( int $id ): string {
+		global $wpdb;
+		$name  = self::READY_LOCK_PREFIX . $id;
+		$token = time() . ':' . wp_generate_password( 12, false );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$inserted = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO `{$wpdb->options}` ( `option_name`, `option_value`, `autoload` ) VALUES ( %s, %s, 'no' ) /* LOCK */", $name, $token ) );
+		if ( ! $inserted ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$current = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s", $name ) );
+			if ( null === $current ) {
+				// Released in between: try once more.
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+				$inserted = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO `{$wpdb->options}` ( `option_name`, `option_value`, `autoload` ) VALUES ( %s, %s, 'no' ) /* LOCK */", $name, $token ) );
+				if ( ! $inserted ) {
+					return '';
+				}
+			} else {
+				$locked_at = (int) $current;
+				if ( $locked_at && ( time() - $locked_at ) < self::READY_LOCK_TTL ) {
+					return '';
+				}
+				// Abandoned (the holder crashed): take it over atomically.
+				// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+				$taken = $wpdb->query( $wpdb->prepare( "UPDATE `{$wpdb->options}` SET option_value = %s WHERE option_name = %s AND option_value = %s", $token, $name, (string) $current ) );
+				if ( ! $taken ) {
+					return '';
+				}
+			}
 		}
+		wp_cache_delete( $name, 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+		return $token;
+	}
 
-		/**
-		 * Fires when a Stream video becomes ready to stream.
-		 *
-		 * @param int    $id  Attachment id.
-		 * @param string $uid Stream UID.
-		 */
-		do_action( 'vbfc_video_ready', $id, $uid );
+	/**
+	 * Release the on_ready() mutex, unless it was taken over by another request
+	 * after expiring.
+	 *
+	 * @param int    $id    Attachment id.
+	 * @param string $token Token returned by acquire_ready_lock().
+	 * @return void
+	 */
+	private static function release_ready_lock( int $id, string $token ): void {
+		global $wpdb;
+		$name = self::READY_LOCK_PREFIX . $id;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->query( $wpdb->prepare( "DELETE FROM `{$wpdb->options}` WHERE option_name = %s AND option_value = %s", $name, $token ) );
+		wp_cache_delete( $name, 'options' );
 	}
 
 	/**

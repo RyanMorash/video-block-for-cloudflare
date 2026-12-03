@@ -466,6 +466,115 @@ class VideosControllerTest extends VBFC_TestCase {
 		$this->assertFalse( $unsign['json']['requireSignedURLs'], 'The restored public video is public again' );
 	}
 
+	/**
+	 * Trim a public video while Cloudflare rejects updates of the original.
+	 *
+	 * @return int Attachment id.
+	 */
+	private function trim_with_failing_original_update() {
+		$this->login();
+		$id = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'privacy' => Privacy::PUBLIC ) );
+		CF_Mock::reset();
+		CF_Mock::respond( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#', 503, CF_Mock::error_envelope( 10002, 'Service unavailable' ) );
+
+		$response = $this->rest(
+			'POST',
+			'/vbfc/v1/videos/' . $id . '/clip',
+			array(
+				'start' => 2,
+				'end'   => 10,
+			)
+		);
+		$this->assertStatus( 200, $response, 'The trim itself succeeds' );
+		$this->assertSame( CF_Mock::UID_CLIP, Attachment::get_uid( $id ) );
+		return $id;
+	}
+
+	public function test_trim_original_protection_retries_until_confirmed() {
+		$hook = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_ORIGINAL_HOOK;
+		$meta = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_PENDING_META;
+		$id   = $this->trim_with_failing_original_update();
+
+		$this->assertGreaterThan( 0, CF_Mock::count( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#' ), 'The lock-down was attempted' );
+		$pending = get_post_meta( $id, $meta, true );
+		$this->assertSame( CF_Mock::UID_READY, $pending['uid'], 'The failed lock-down is persisted' );
+		$this->assertSame( 1, $pending['attempts'] );
+		$first = wp_next_scheduled( $hook, array( $id ) );
+		$this->assertNotFalse( $first, 'A retry is scheduled' );
+
+		// The retry fails again: it backs off further.
+		do_action( $hook, $id );
+		$pending = get_post_meta( $id, $meta, true );
+		$this->assertSame( 2, $pending['attempts'] );
+		$this->assertGreaterThan( $first, wp_next_scheduled( $hook, array( $id ) ), 'Retries back off' );
+
+		// Cloudflare recovers.
+		CF_Mock::reset();
+		do_action( $hook, $id );
+		$signed = CF_Mock::last_request( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#' );
+		$this->assertNotNull( $signed );
+		$this->assertTrue( $signed['json']['requireSignedURLs'] );
+		$this->assertSame( '', get_post_meta( $id, $meta, true ), 'Confirmed lock-down clears the pending flag' );
+		$this->assertFalse( wp_next_scheduled( $hook, array( $id ) ), 'No retry left once confirmed' );
+	}
+
+	public function test_trim_original_protection_requires_confirmation() {
+		$hook = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_ORIGINAL_HOOK;
+		$meta = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_PENDING_META;
+		$this->login();
+		$id = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'privacy' => Privacy::PUBLIC ) );
+		CF_Mock::reset();
+		$unconfirmed                      = CF_Mock::video( CF_Mock::UID_READY );
+		$unconfirmed['requireSignedURLs'] = false;
+		CF_Mock::respond( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#', 200, CF_Mock::envelope( $unconfirmed ) );
+
+		$this->rest(
+			'POST',
+			'/vbfc/v1/videos/' . $id . '/clip',
+			array(
+				'start' => 2,
+				'end'   => 10,
+			)
+		);
+		$this->assertTrue( VideoBlockForCloudflare\Rest\Videos_Controller::protection_pending( $id ), 'An unconfirmed lock-down stays pending' );
+		$this->assertNotFalse( wp_next_scheduled( $hook, array( $id ) ) );
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, $meta, true )['uid'] );
+	}
+
+	public function test_trim_original_protection_survives_lost_retry_event() {
+		$hook = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_ORIGINAL_HOOK;
+		$id   = $this->trim_with_failing_original_update();
+
+		// The retry event is lost (e.g. plugin deactivated and reactivated).
+		wp_clear_scheduled_hook( $hook, array( $id ) );
+		do_action( 'vbfc_daily' );
+		$this->assertNotFalse( wp_next_scheduled( $hook, array( $id ) ), 'The daily sweep reschedules pending lock-downs' );
+
+		CF_Mock::reset();
+		do_action( $hook, $id );
+		$this->assertFalse( VideoBlockForCloudflare\Rest\Videos_Controller::protection_pending( $id ) );
+	}
+
+	public function test_restore_clears_pending_protection() {
+		$hook = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_ORIGINAL_HOOK;
+		$id   = $this->trim_with_failing_original_update();
+
+		CF_Mock::reset();
+		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/videos/' . $id . '/restore' ) );
+		$this->assertFalse( VideoBlockForCloudflare\Rest\Videos_Controller::protection_pending( $id ), 'The restored original is the played video again' );
+		$this->assertFalse( wp_next_scheduled( $hook, array( $id ) ) );
+	}
+
+	public function test_missing_original_clears_pending_protection() {
+		$hook = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_ORIGINAL_HOOK;
+		$id   = $this->trim_with_failing_original_update();
+		CF_Mock::reset();
+		CF_Mock::respond( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#', 404, CF_Mock::error_envelope( 10003, 'Not found' ) );
+		do_action( $hook, $id );
+		$this->assertFalse( VideoBlockForCloudflare\Rest\Videos_Controller::protection_pending( $id ), 'Nothing to protect once the original is gone' );
+		$this->assertFalse( wp_next_scheduled( $hook, array( $id ) ) );
+	}
+
 	public function test_clip_validation() {
 		$this->login();
 		$id = $this->create_stream_attachment();

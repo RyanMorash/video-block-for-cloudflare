@@ -671,6 +671,30 @@ final class Access_Control {
 	}
 
 	/**
+	 * Whether trusted content the current visitor can see embeds the uid:
+	 * the embedding post (its blocks, saved playlists, synced patterns, or a
+	 * trusted template render for it) or, without a post, a trusted template
+	 * render with no embedding post.
+	 *
+	 * Unlike can_view_uid() this ignores the visitor's capabilities and the
+	 * video's privacy: it proves the site itself publishes the uid. Used to
+	 * allow playback of videos that are not in the media library (e.g. remote
+	 * playlist entries from a shared Stream account).
+	 *
+	 * @param string $uid     Stream UID.
+	 * @param int    $post_id Embedding post id (0 if unknown).
+	 * @return bool
+	 */
+	public static function is_embedded_for_post( string $uid, int $post_id = 0 ): bool {
+		$uid     = Utils::sanitize_uid( $uid );
+		$post_id = absint( $post_id );
+		if ( '' === $uid ) {
+			return false;
+		}
+		return $post_id ? self::post_grants_access( $uid, $post_id ) : self::was_rendered( $uid, 0 );
+	}
+
+	/**
 	 * Whether the embedding post authorises playback of the uid.
 	 *
 	 * @param string $uid     UID.

@@ -40,12 +40,43 @@ final class Videos_Controller {
 	const NAMESPACE = 'vbfc/v1';
 
 	/**
+	 * Cron hook retrying the signed-URL lock-down of a pre-trim original.
+	 *
+	 * @var string
+	 */
+	const PROTECT_ORIGINAL_HOOK = 'vbfc_protect_original';
+
+	/**
+	 * Post meta marking a pre-trim original Cloudflare has not yet confirmed
+	 * as requiring signed URLs: `array( 'uid' => string, 'attempts' => int )`.
+	 *
+	 * @var string
+	 */
+	const PROTECT_PENDING_META = '_vbfc_protect_original_pending';
+
+	/**
+	 * Daily cron hook (sweeps protections whose retry event was lost).
+	 *
+	 * @var string
+	 */
+	const DAILY_HOOK = 'vbfc_daily';
+
+	/**
+	 * Longest delay between two protection retries.
+	 *
+	 * @var int
+	 */
+	const PROTECT_MAX_DELAY = 6 * HOUR_IN_SECONDS;
+
+	/**
 	 * Register hooks.
 	 *
 	 * @return void
 	 */
 	public function register(): void {
 		add_action( 'rest_api_init', array( $this, 'register_routes' ) );
+		add_action( self::PROTECT_ORIGINAL_HOOK, array( __CLASS__, 'cron_protect_original' ) );
+		add_action( self::DAILY_HOOK, array( __CLASS__, 'sweep_pending_protections' ) );
 	}
 
 	/**
@@ -720,7 +751,7 @@ final class Videos_Controller {
 
 		// The untrimmed original kept for "restore" must never be publicly playable.
 		if ( $privacy_changed ) {
-			$this->protect_original( $id );
+			self::protect_original( $id );
 		}
 
 		if ( $description_changed && class_exists( Chapters::class ) ) {
@@ -893,6 +924,10 @@ final class Videos_Controller {
 		$original = Utils::sanitize_uid( (string) get_post_meta( $id, '_vbfc_original_uid', true ) );
 		if ( '' === $original ) {
 			update_post_meta( $id, '_vbfc_original_uid', $uid );
+			// Persist the pending lock-down (and its retry) before the uid
+			// switch, so a failure or crash past this point cannot leave the
+			// untrimmed footage publicly playable for good.
+			self::queue_protect_original( $id, $uid );
 		} elseif ( $original !== $uid ) {
 			// The previous clip is superseded; keep only the original and the new clip.
 			try {
@@ -903,9 +938,9 @@ final class Videos_Controller {
 		}
 
 		$this->switch_uid( $id, $new_uid );
-		if ( '' === $original ) {
+		if ( '' === $original || self::protection_pending( $id ) ) {
 			// The trimmed-out footage must not stay publicly playable.
-			$this->protect_original( $id );
+			self::protect_original( $id );
 		}
 		if ( is_array( $video ) ) {
 			Attachment::apply_remote( $id, $video );
@@ -948,6 +983,9 @@ final class Videos_Controller {
 		}
 
 		delete_post_meta( $id, '_vbfc_original_uid' );
+		// The original is the played video again: its signed-URL requirement
+		// now follows the attachment's privacy (rebuilt by on_ready below).
+		self::clear_protection( $id );
 		$this->switch_uid( $id, $original );
 		// Make apply_remote() see a transition to ready so on_ready() rebuilds
 		// captions, downloads, privacy and chapters for the restored video.
@@ -976,19 +1014,173 @@ final class Videos_Controller {
 	 * Require signed URLs on the untrimmed original kept for "restore": it is
 	 * not played by the site, and its uid must not expose trimmed-out footage.
 	 *
+	 * Durable: the lock-down is recorded as pending (with a retry already
+	 * scheduled) before Cloudflare is called, and only cleared once Cloudflare
+	 * confirms `requireSignedURLs`. Failures retry via cron with backoff, and
+	 * the daily sweep reschedules any pending lock-down whose event was lost.
+	 *
+	 * @param int $id Attachment id.
+	 * @return bool True when the original is protected (or there is nothing to protect).
+	 */
+	public static function protect_original( int $id ): bool {
+		$original = Utils::sanitize_uid( (string) get_post_meta( $id, '_vbfc_original_uid', true ) );
+		if ( '' === $original || Attachment::get_uid( $id ) === $original ) {
+			self::clear_protection( $id );
+			return true;
+		}
+
+		// Schedule the retry before doing any work: a fatal error or timeout
+		// below must not drop the lock-down.
+		self::queue_protect_original( $id, $original );
+
+		if ( ! Status::has_credentials() ) {
+			self::protection_failed( $id, $original, 0 );
+			return false;
+		}
+
+		$client = Plugin::instance()->client();
+		try {
+			$video     = $client->update_video( $original, array( 'requireSignedURLs' => true ) );
+			$confirmed = is_array( $video ) && array_key_exists( 'requireSignedURLs', $video )
+				? true === $video['requireSignedURLs']
+				: true === ( $client->get_video( $original )['requireSignedURLs'] ?? null );
+		} catch ( Api_Exception $e ) {
+			if ( 404 === $e->get_status() ) {
+				// The original is gone from Stream: nothing left to expose.
+				self::clear_protection( $id );
+				return true;
+			}
+			Attachment_Sync::log( sprintf( 'Could not require signed URLs on original %s: %s', $original, $e->getMessage() ) );
+			self::protection_failed( $id, $original, $e->get_retry_after() );
+			return false;
+		}
+
+		if ( ! $confirmed ) {
+			Attachment_Sync::log( sprintf( 'Cloudflare did not confirm signed URLs on original %s; retrying.', $original ) );
+			self::protection_failed( $id, $original, 0 );
+			return false;
+		}
+
+		self::clear_protection( $id );
+		return true;
+	}
+
+	/**
+	 * Cron: retry a pending original lock-down.
+	 *
 	 * @param int $id Attachment id.
 	 * @return void
 	 */
-	private function protect_original( int $id ): void {
-		$original = Utils::sanitize_uid( (string) get_post_meta( $id, '_vbfc_original_uid', true ) );
-		if ( '' === $original || Attachment::get_uid( $id ) === $original ) {
+	public static function cron_protect_original( $id ): void {
+		$id = (int) $id;
+		if ( $id <= 0 || ! self::protection_pending( $id ) ) {
 			return;
 		}
-		try {
-			Plugin::instance()->client()->update_video( $original, array( 'requireSignedURLs' => true ) );
-		} catch ( Api_Exception $e ) {
-			Attachment_Sync::log( sprintf( 'Could not require signed URLs on original %s: %s', $original, $e->getMessage() ) );
+		self::protect_original( $id );
+	}
+
+	/**
+	 * Daily cron: reschedule pending lock-downs whose retry event was lost
+	 * (deactivation, cron table cleanup...).
+	 *
+	 * @return void
+	 */
+	public static function sweep_pending_protections(): void {
+		$ids = get_posts(
+			array(
+				'post_type'              => 'attachment',
+				'post_status'            => 'any',
+				'fields'                 => 'ids',
+				'posts_per_page'         => 100,
+				'no_found_rows'          => true,
+				'update_post_term_cache' => false,
+				'meta_key'               => self::PROTECT_PENDING_META, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+			)
+		);
+		foreach ( $ids as $id ) {
+			$id = (int) $id;
+			if ( ! wp_next_scheduled( self::PROTECT_ORIGINAL_HOOK, array( $id ) ) ) {
+				wp_schedule_single_event( time(), self::PROTECT_ORIGINAL_HOOK, array( $id ) );
+			}
 		}
+	}
+
+	/**
+	 * Whether an attachment has an unconfirmed original lock-down.
+	 *
+	 * @param int $id Attachment id.
+	 * @return bool
+	 */
+	public static function protection_pending( int $id ): bool {
+		$pending = get_post_meta( $id, self::PROTECT_PENDING_META, true );
+		return is_array( $pending ) && '' !== (string) ( $pending['uid'] ?? '' );
+	}
+
+	/**
+	 * Record a pending lock-down of `$original` and make sure a retry is
+	 * scheduled.
+	 *
+	 * @param int    $id       Attachment id.
+	 * @param string $original Original uid.
+	 * @return void
+	 */
+	private static function queue_protect_original( int $id, string $original ): void {
+		$pending = get_post_meta( $id, self::PROTECT_PENDING_META, true );
+		if ( ! is_array( $pending ) || ( $pending['uid'] ?? '' ) !== $original ) {
+			$pending = array(
+				'uid'      => $original,
+				'attempts' => 0,
+			);
+			update_post_meta( $id, self::PROTECT_PENDING_META, $pending );
+		}
+		if ( ! wp_next_scheduled( self::PROTECT_ORIGINAL_HOOK, array( $id ) ) ) {
+			wp_schedule_single_event( time() + self::protection_delay( (int) ( $pending['attempts'] ?? 0 ) ), self::PROTECT_ORIGINAL_HOOK, array( $id ) );
+		}
+	}
+
+	/**
+	 * Back off the next lock-down retry after a failure.
+	 *
+	 * @param int    $id          Attachment id.
+	 * @param string $original    Original uid.
+	 * @param int    $retry_after Server-requested delay in seconds (0 = none).
+	 * @return void
+	 */
+	private static function protection_failed( int $id, string $original, int $retry_after ): void {
+		$pending  = get_post_meta( $id, self::PROTECT_PENDING_META, true );
+		$attempts = is_array( $pending ) && ( $pending['uid'] ?? '' ) === $original ? (int) ( $pending['attempts'] ?? 0 ) + 1 : 1;
+		update_post_meta(
+			$id,
+			self::PROTECT_PENDING_META,
+			array(
+				'uid'      => $original,
+				'attempts' => $attempts,
+			)
+		);
+		wp_clear_scheduled_hook( self::PROTECT_ORIGINAL_HOOK, array( $id ) );
+		$delay = max( $retry_after, self::protection_delay( $attempts ) );
+		wp_schedule_single_event( time() + $delay, self::PROTECT_ORIGINAL_HOOK, array( $id ) );
+	}
+
+	/**
+	 * Drop a pending lock-down and its retry.
+	 *
+	 * @param int $id Attachment id.
+	 * @return void
+	 */
+	private static function clear_protection( int $id ): void {
+		delete_post_meta( $id, self::PROTECT_PENDING_META );
+		wp_clear_scheduled_hook( self::PROTECT_ORIGINAL_HOOK, array( $id ) );
+	}
+
+	/**
+	 * Retry delay for a given number of failed attempts (1 min, doubling, capped).
+	 *
+	 * @param int $attempts Failed attempts so far.
+	 * @return int Seconds.
+	 */
+	private static function protection_delay( int $attempts ): int {
+		return (int) min( self::PROTECT_MAX_DELAY, MINUTE_IN_SECONDS * ( 2 ** min( 10, max( 0, $attempts ) ) ) );
 	}
 
 	/**

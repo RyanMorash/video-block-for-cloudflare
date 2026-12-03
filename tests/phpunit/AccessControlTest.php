@@ -443,6 +443,120 @@ class AccessControlTest extends VBFC_TestCase {
 		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/token', array( 'uid' => $unknown ) ) );
 	}
 
+	/**
+	 * POST /token for a uid and post id.
+	 *
+	 * @param string $uid     Uid.
+	 * @param int    $post_id Post id.
+	 * @return WP_REST_Response
+	 */
+	private function token_request( $uid, $post_id = 0 ) {
+		return $this->rest(
+			'POST',
+			'/vbfc/v1/token',
+			array(
+				'uid'     => $uid,
+				'post_id' => $post_id,
+			)
+		);
+	}
+
+	public function test_token_for_remote_playlist_entry_embedded_in_post() {
+		$this->require_classes( 'Rest\Token_Controller' );
+		$this->install_signing_key();
+		$remote = 'ee11bb22cc33dd44ee55ff6677889900';
+		$post   = $this->create_post_with( '<!-- wp:vbfc/playlist {"entries":[{"uid":"' . $remote . '"}]} /-->' );
+
+		// Remote entries with requireSignedURLs get a signed token whatever the
+		// site default, for anonymous visitors and logged-in users alike.
+		foreach ( array( true, false ) as $private_for_site ) {
+			$this->configure( array( 'private_for_site' => $private_for_site ) );
+			wp_set_current_user( 0 );
+			$response = $this->token_request( $remote, $post );
+			$this->assertStatus( 200, $response );
+			$data = $response->get_data();
+			$this->assertNotSame( '', $data['token'] );
+			$this->assertSame( $remote, $this->decode_jwt( $data['token'] )['claims']['sub'] );
+			$this->assertNull( $data['download'], 'Remote videos are never downloadable' );
+
+			$this->login( 'subscriber' );
+			$this->assertStatus( 200, $this->token_request( $remote, $post ) );
+		}
+	}
+
+	public function test_token_for_remote_entry_of_saved_playlist() {
+		$this->require_classes( 'Rest\Token_Controller', 'Playlists' );
+		$this->install_signing_key();
+		$this->configure( array( 'private_for_site' => true ) );
+		$remote   = 'ee11bb22cc33dd44ee55ff6677889900';
+		$playlist = \VideoBlockForCloudflare\Playlists::save(
+			array(
+				'title'   => 'Remote',
+				'entries' => array( array( 'uid' => $remote ) ),
+			)
+		);
+		$post     = $this->create_post_with( '<!-- wp:vbfc/playlist {"source":"index","playlistId":"' . $playlist['id'] . '"} /-->' );
+		$this->assertStatus( 200, $this->token_request( $remote, $post ) );
+
+		\VideoBlockForCloudflare\Playlists::save(
+			array(
+				'id'      => $playlist['id'],
+				'entries' => array(),
+			)
+		);
+		$this->assertErrorStatus( 404, $this->token_request( $remote, $post ), 'vbfc_not_found' );
+	}
+
+	public function test_token_for_remote_uid_denied_without_trusted_viewable_embed() {
+		$this->require_classes( 'Rest\Token_Controller' );
+		$this->install_signing_key();
+		$this->configure( array( 'private_for_site' => false ) );
+		$remote   = 'ee11bb22cc33dd44ee55ff6677889900';
+		$playlist = '<!-- wp:vbfc/playlist {"entries":[{"uid":"' . $remote . '"}]} /-->';
+
+		// Even with a public site default, unknown uids need a trusted embed.
+		$this->assertErrorStatus( 404, $this->token_request( $remote ), 'vbfc_not_found' );
+		$other = $this->create_post_with( '<!-- wp:vbfc/playlist {"entries":[{"uid":"ff11bb22cc33dd44ee55ff6677889900"}]} /-->' );
+		$this->assertErrorStatus( 404, $this->token_request( $remote, $other ), 'vbfc_not_found' );
+
+		$subscriber = self::factory()->user->create( array( 'role' => 'subscriber' ) );
+		$untrusted  = $this->create_post_with( $playlist, array( 'post_author' => $subscriber ) );
+		$this->assertErrorStatus( 404, $this->token_request( $remote, $untrusted ), 'vbfc_not_found' );
+
+		$protected = $this->create_post_with( $playlist, array( 'post_password' => 'secret' ) );
+		$this->assertErrorStatus( 404, $this->token_request( $remote, $protected ), 'vbfc_not_found' );
+
+		$draft = $this->create_post_with( $playlist, array( 'post_status' => 'draft' ) );
+		$this->assertErrorStatus( 404, $this->token_request( $remote, $draft ), 'vbfc_not_found' );
+
+		// Uploaders get no blanket access to videos outside the library.
+		$this->login( 'author' );
+		$this->assertErrorStatus( 404, $this->token_request( $remote ), 'vbfc_not_found' );
+		$this->assertErrorStatus( 404, $this->token_request( $remote, $other ), 'vbfc_not_found' );
+
+		// Editors may preview the draft they can edit.
+		$this->login( 'editor' );
+		$this->assertStatus( 200, $this->token_request( $remote, $draft ) );
+	}
+
+	public function test_token_for_remote_uid_respects_view_filter() {
+		$this->require_classes( 'Rest\Token_Controller' );
+		$this->install_signing_key();
+		$remote = 'ee11bb22cc33dd44ee55ff6677889900';
+		$post   = $this->create_post_with( '<!-- wp:vbfc/playlist {"entries":[{"uid":"' . $remote . '"}]} /-->' );
+		add_filter( 'vbfc_can_view_video', '__return_false' );
+		$this->assertErrorStatus( 403, $this->token_request( $remote, $post ) );
+	}
+
+	public function test_is_embedded_for_post() {
+		$remote = 'ee11bb22cc33dd44ee55ff6677889900';
+		$post   = $this->create_post_with( '<!-- wp:vbfc/playlist {"entries":[{"uid":"' . $remote . '"}]} /-->' );
+		$this->assertTrue( Access_Control::is_embedded_for_post( $remote, $post ) );
+		$this->assertFalse( Access_Control::is_embedded_for_post( $remote, 0 ) );
+		$this->assertFalse( Access_Control::is_embedded_for_post( 'not-a-uid', $post ) );
+		$this->assertFalse( Access_Control::is_embedded_for_post( self::UID, $post ) );
+	}
+
 	public function test_token_denied_for_revision_id() {
 		$this->require_classes( 'Rest\Token_Controller' );
 		$this->install_signing_key();
