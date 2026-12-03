@@ -1,0 +1,53 @@
+{
+  "result": {
+    "uid": "3f7c2a9b8e1d4c6f0a5b7e9d1c3f5a7b",
+    "creator": "wp-1-1",
+    "thumbnail": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/3f7c2a9b8e1d4c6f0a5b7e9d1c3f5a7b/thumbnails/thumbnail.jpg",
+    "thumbnailTimestampPct": 0.1,
+    "readyToStream": false,
+    "readyToStreamAt": null,
+    "status": {
+      "state": "queued",
+      "pctComplete": "0",
+      "errorReasonCode": "",
+      "errorReasonText": ""
+    },
+    "meta": {
+      "name": "Mountain sunrise timelapse",
+      "filename": "mountain-sunrise-timelapse.mp4",
+      "filetype": "video/mp4",
+      "wp_site": "http://example.org"
+    },
+    "created": "2026-11-28T15:00:00.000Z",
+    "modified": "2026-11-20T10:16:40.522Z",
+    "scheduledDeletion": null,
+    "size": 0,
+    "preview": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/3f7c2a9b8e1d4c6f0a5b7e9d1c3f5a7b/watch",
+    "allowedOrigins": [],
+    "requireSignedURLs": false,
+    "uploaded": "2026-11-28T15:00:00.000Z",
+    "uploadExpiry": null,
+    "maxSizeBytes": null,
+    "maxDurationSeconds": 21600,
+    "duration": -1,
+    "input": {
+      "width": -1,
+      "height": -1
+    },
+    "playback": {
+      "hls": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/3f7c2a9b8e1d4c6f0a5b7e9d1c3f5a7b/manifest/video.m3u8",
+      "dash": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/3f7c2a9b8e1d4c6f0a5b7e9d1c3f5a7b/manifest/video.mpd"
+    },
+    "watermark": null,
+    "clippedFrom": "ea95132c15732412d22c1476fa83f27a",
+    "publicDetails": {
+      "title": null,
+      "share_link": null,
+      "channel_link": null,
+      "logo": null
+    }
+  },
+  "success": true,
+  "errors": [],
+  "messages": []
+}

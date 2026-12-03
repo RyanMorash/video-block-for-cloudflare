@@ -1,0 +1,43 @@
+<?xml version="1.0"?>
+<!--
+	PHPUnit configuration for Video Block for Cloudflare Stream.
+
+	Runs in two modes (see tests/phpunit/bootstrap.php):
+	  * wp-codebox `wordpress.phpunit` (managed bootstrap, Playground + SQLite):
+	      node tests/codebox/run.mjs phpunit
+	  * classic WordPress test library (set WP_TESTS_DIR):
+	      vendor/bin/phpunit                          (suite "unit")
+	      vendor/bin/phpunit with testsuite=isolated  (constant overrides, separate processes)
+-->
+<phpunit
+	xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+	xsi:noNamespaceSchemaLocation="vendor/phpunit/phpunit/phpunit.xsd"
+	bootstrap="tests/phpunit/bootstrap.php"
+	backupGlobals="false"
+	colors="true"
+	convertErrorsToExceptions="true"
+	convertNoticesToExceptions="true"
+	convertWarningsToExceptions="true"
+	convertDeprecationsToExceptions="false"
+	beStrictAboutOutputDuringTests="false"
+	defaultTestSuite="unit"
+	cacheResult="false"
+>
+	<testsuites>
+		<testsuite name="unit">
+			<directory suffix="Test.php">./tests/phpunit</directory>
+			<exclude>./tests/phpunit/isolated</exclude>
+		</testsuite>
+		<testsuite name="isolated">
+			<directory suffix="Test.php">./tests/phpunit/isolated</directory>
+		</testsuite>
+	</testsuites>
+	<coverage includeUncoveredFiles="true" processUncoveredFiles="false">
+		<include>
+			<directory suffix=".php">./includes</directory>
+		</include>
+	</coverage>
+	<php>
+		<ini name="error_reporting" value="E_ALL"/>
+	</php>
+</phpunit>

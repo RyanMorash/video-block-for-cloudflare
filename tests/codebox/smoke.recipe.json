@@ -1,0 +1,193 @@
+{
+  "schema": "wp-codebox/workspace-recipe/v1",
+  "metadata": {
+    "name": "vbfc-smoke",
+    "description": "Activate the plugin, seed settings/attachments/posts against the Cloudflare API mock, then assert REST routes, uploads, tokens, webhooks and server-rendered markup for every block, shortcode and embed. Run from the plugin root: node tests/codebox/run.mjs smoke"
+  },
+  "runtime": {
+    "backend": "wordpress",
+    "wp": "latest",
+    "phpVersion": "8.3"
+  },
+  "inputs": {
+    "extra_plugins": [
+      {
+        "source": "../..",
+        "slug": "video-block-for-cloudflare",
+        "pluginFile": "video-block-for-cloudflare/video-block-for-cloudflare.php",
+        "activate": true,
+        "metadata": {
+          "kind": "component",
+          "slug": "video-block-for-cloudflare"
+        }
+      },
+      {
+        "source": "./cf-api-mock",
+        "slug": "vbfc-cf-api-mock",
+        "pluginFile": "vbfc-cf-api-mock/cf-api-mock.php",
+        "loadAs": "mu-plugin",
+        "activate": false
+      }
+    ],
+    "pluginRuntime": {
+      "wpConfigDefines": {
+        "WP_HTTP_BLOCK_EXTERNAL": true
+      },
+      "healthProbes": [
+        {
+          "name": "vbfc-active",
+          "type": "plugin-active",
+          "pluginFile": "video-block-for-cloudflare/video-block-for-cloudflare.php"
+        }
+      ]
+    },
+    "fixtureUsers": [
+      {
+        "name": "admin",
+        "username": "vbfc-admin",
+        "role": "administrator"
+      },
+      {
+        "name": "author",
+        "username": "vbfc-author",
+        "role": "author"
+      },
+      {
+        "name": "subscriber",
+        "username": "vbfc-subscriber",
+        "role": "subscriber"
+      }
+    ]
+  },
+  "workflow": {
+    "steps": [
+      {
+        "command": "wordpress.ensure-plugin-active",
+        "args": [
+          "plugin=video-block-for-cloudflare"
+        ]
+      },
+      {
+        "command": "wordpress.run-php",
+        "args": [
+          "code-file=./tests/codebox/seed.php"
+        ],
+        "timeoutMs": 120000
+      },
+      {
+        "command": "wordpress.run-php",
+        "args": [
+          "code-file=./tests/codebox/assert-api.php"
+        ],
+        "timeoutMs": 120000
+      },
+      {
+        "command": "wordpress.run-php",
+        "args": [
+          "code-file=./tests/codebox/assert-render.php"
+        ],
+        "timeoutMs": 120000
+      },
+      {
+        "command": "wordpress.block-render",
+        "args": [
+          "block-name=vbfc/video",
+          "attrs-json={\"uid\": \"ea95132c15732412d22c1476fa83f27a\", \"autoplay\": true, \"caption\": \"Smoke\", \"align\": \"wide\"}",
+          "source=vbfc-smoke"
+        ]
+      },
+      {
+        "command": "wordpress.block-render",
+        "args": [
+          "block-name=vbfc/video",
+          "attrs-json={\"uid\": \"0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e\", \"privacySetting\": 1}",
+          "source=vbfc-smoke-private"
+        ]
+      },
+      {
+        "command": "wordpress.block-render",
+        "args": [
+          "block-name=vbfc/playlist",
+          "attrs-json={\"source\": \"own\", \"entries\": [{\"uid\": \"ea95132c15732412d22c1476fa83f27a\"}, {\"uid\": \"0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e\"}]}",
+          "source=vbfc-smoke"
+        ]
+      },
+      {
+        "command": "wordpress.block-render",
+        "args": [
+          "block-name=vbfc/latest-videos",
+          "attrs-json={\"count\": 3}",
+          "source=vbfc-smoke"
+        ]
+      },
+      {
+        "command": "wordpress.rest-request",
+        "args": [
+          "method=GET",
+          "path=/vbfc/v1/settings",
+          "user=admin"
+        ]
+      },
+      {
+        "command": "wordpress.rest-request",
+        "args": [
+          "method=GET",
+          "path=/vbfc/v1/videos",
+          "params-json={\"limit\": 5}",
+          "user=author"
+        ]
+      },
+      {
+        "command": "wordpress.rest-request",
+        "args": [
+          "method=GET",
+          "path=/wp/v2/media",
+          "params-json={\"vbfc_only\": 1}",
+          "user=admin"
+        ]
+      },
+      {
+        "command": "wordpress.rest-request",
+        "args": [
+          "method=POST",
+          "path=/vbfc/v1/settings",
+          "body-json={\"private_for_site\": true}",
+          "user=subscriber"
+        ]
+      },
+      {
+        "command": "wordpress.rest-route-inventory",
+        "args": [
+          "namespace=vbfc/v1"
+        ],
+        "advisory": true
+      },
+      {
+        "command": "wordpress.wp-cli",
+        "args": [
+          "command=vbfc status"
+        ],
+        "advisory": true
+      },
+      {
+        "command": "wordpress.http-request",
+        "args": [
+          "method=GET",
+          "url=/wp-json/vbfc/v1/settings",
+          "expect-status=401"
+        ]
+      },
+      {
+        "command": "wordpress.http-request",
+        "args": [
+          "method=GET",
+          "url=/?name=vbfc-smoke-block",
+          "expect-status=200"
+        ]
+      }
+    ]
+  },
+  "artifacts": {
+    "directory": "../../artifacts/codebox/smoke"
+  }
+}

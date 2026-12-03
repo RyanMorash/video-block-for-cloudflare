@@ -1,0 +1,147 @@
+{
+	"$schema": "https://schemas.wp.org/trunk/block.json",
+	"apiVersion": 3,
+	"name": "vbfc/video",
+	"title": "Cloudflare Stream Video",
+	"category": "media",
+	"description": "Embed a video from your Cloudflare Stream library or upload a new one.",
+	"keywords": [ "video", "cloudflare", "stream", "movie", "hls" ],
+	"textdomain": "video-block-for-cloudflare",
+	"version": "1.0.0",
+	"attributes": {
+		"uid": {
+			"type": "string"
+		},
+		"id": {
+			"type": "number"
+		},
+		"src": {
+			"type": "string"
+		},
+		"title": {
+			"type": "string"
+		},
+		"description": {
+			"type": "string"
+		},
+		"autoplay": {
+			"type": "boolean",
+			"default": false
+		},
+		"controls": {
+			"type": "boolean",
+			"default": true
+		},
+		"loop": {
+			"type": "boolean",
+			"default": false
+		},
+		"muted": {
+			"type": "boolean",
+			"default": false
+		},
+		"playsinline": {
+			"type": "boolean",
+			"default": true
+		},
+		"preload": {
+			"type": "string",
+			"default": "metadata"
+		},
+		"poster": {
+			"type": "string"
+		},
+		"posterData": {
+			"type": "object",
+			"default": {}
+		},
+		"startTime": {
+			"type": "number",
+			"default": 0
+		},
+		"caption": {
+			"type": "string"
+		},
+		"maxWidth": {
+			"type": "string",
+			"default": "100%"
+		},
+		"videoRatio": {
+			"type": "number"
+		},
+		"seekbarColor": {
+			"type": "string"
+		},
+		"seekbarLoadingColor": {
+			"type": "string"
+		},
+		"seekbarPlayedColor": {
+			"type": "string"
+		},
+		"tracks": {
+			"type": "array",
+			"default": []
+		},
+		"showCaptions": {
+			"type": "boolean",
+			"default": false
+		},
+		"playbackRates": {
+			"type": "boolean",
+			"default": true
+		},
+		"qualityMenu": {
+			"type": "boolean",
+			"default": true
+		},
+		"showTitle": {
+			"type": "boolean",
+			"default": false
+		},
+		"chapters": {
+			"type": "boolean",
+			"default": true
+		},
+		"privacySetting": {
+			"type": "number",
+			"default": 2
+		},
+		"allowDownload": {
+			"type": "boolean"
+		},
+		"displayEmbed": {
+			"type": "boolean",
+			"default": true
+		},
+		"rating": {
+			"type": "string"
+		},
+		"duration": {
+			"type": "number"
+		},
+		"isPrivate": {
+			"type": "boolean"
+		},
+		"isExample": {
+			"type": "boolean",
+			"default": false
+		}
+	},
+	"supports": {
+		"align": [ "wide", "full", "left", "right", "center" ],
+		"anchor": true,
+		"html": false,
+		"spacing": {
+			"margin": true
+		},
+		"reusable": true
+	},
+	"example": {
+		"attributes": {
+			"isExample": true
+		}
+	},
+	"editorScript": "file:./index.js",
+	"editorStyle": "file:./index.css",
+	"style": [ "file:./style-index.css", "vbfc-player" ]
+}

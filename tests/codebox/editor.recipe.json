@@ -1,0 +1,98 @@
+{
+  "schema": "wp-codebox/workspace-recipe/v1",
+  "metadata": {
+    "name": "vbfc-editor",
+    "description": "Validate serialized markup of every vbfc block in the real block editor and round-trip an inserted vbfc/video block through save + reload. tests/codebox/run.mjs additionally asserts invalid_blocks == 0 and no core/missing in the artifacts. The advisory empty-block step runs before the save/reload round trip because each editor-actions step overwrites editor-action-state.json, which run.mjs inspects."
+  },
+  "runtime": {
+    "backend": "wordpress",
+    "wp": "latest",
+    "phpVersion": "8.3"
+  },
+  "inputs": {
+    "extra_plugins": [
+      {
+        "source": "../..",
+        "slug": "video-block-for-cloudflare",
+        "pluginFile": "video-block-for-cloudflare/video-block-for-cloudflare.php",
+        "activate": true,
+        "metadata": {
+          "kind": "component",
+          "slug": "video-block-for-cloudflare"
+        }
+      },
+      {
+        "source": "./cf-api-mock",
+        "slug": "vbfc-cf-api-mock",
+        "pluginFile": "vbfc-cf-api-mock/cf-api-mock.php",
+        "loadAs": "mu-plugin",
+        "activate": false
+      }
+    ],
+    "pluginRuntime": {
+      "wpConfigDefines": {
+        "WP_HTTP_BLOCK_EXTERNAL": true
+      },
+      "healthProbes": [
+        {
+          "name": "vbfc-active",
+          "type": "plugin-active",
+          "pluginFile": "video-block-for-cloudflare/video-block-for-cloudflare.php"
+        }
+      ]
+    }
+  },
+  "workflow": {
+    "steps": [
+      {
+        "command": "wordpress.ensure-plugin-active",
+        "args": [
+          "plugin=video-block-for-cloudflare"
+        ]
+      },
+      {
+        "command": "wordpress.run-php",
+        "args": [
+          "code-file=./tests/codebox/seed.php"
+        ],
+        "timeoutMs": 120000
+      },
+      {
+        "command": "wordpress.editor-validate-blocks",
+        "args": [
+          "content-file=./tests/codebox/fixtures/blocks.html",
+          "target=post-new",
+          "wait-timeout=90s"
+        ],
+        "timeoutMs": 300000
+      },
+      {
+        "command": "wordpress.editor-actions",
+        "args": [
+          "target=post-new",
+          "wait-timeout=90s",
+          "timeout=180s",
+          "capture=steps,console,errors,editor-state,screenshot",
+          "steps-json=[{\"kind\": \"waitForReady\"}, {\"kind\": \"insertBlock\", \"name\": \"vbfc/video\", \"attributes\": {}}, {\"kind\": \"inspectState\"}]"
+        ],
+        "timeoutMs": 240000,
+        "advisory": true
+      },
+      {
+        "command": "wordpress.editor-actions",
+        "args": [
+          "target=post-new",
+          "wait-timeout=90s",
+          "step-timeout=45s",
+          "timeout=240s",
+          "capture=steps,console,errors,editor-state,editor-validity,screenshot",
+          "steps-json=[{\"kind\": \"waitForReady\"}, {\"kind\": \"insertBlock\", \"name\": \"vbfc/video\", \"attributes\": {\"uid\": \"ea95132c15732412d22c1476fa83f27a\", \"caption\": \"Inserted by codebox\"}}, {\"kind\": \"updateBlockAttributes\", \"index\": 0, \"attributes\": {\"autoplay\": true, \"muted\": true, \"loop\": true, \"seekbarColor\": \"#ff5a00\"}}, {\"kind\": \"insertBlock\", \"name\": \"vbfc/playlist\", \"attributes\": {\"source\": \"own\", \"entries\": [{\"uid\": \"ea95132c15732412d22c1476fa83f27a\"}]}}, {\"kind\": \"insertBlock\", \"name\": \"vbfc/latest-videos\", \"attributes\": {\"count\": 2}}, {\"kind\": \"inspectState\"}, {\"kind\": \"savePost\", \"marker\": \"vbfc-editor-roundtrip\"}, {\"kind\": \"reload\"}, {\"kind\": \"inspectState\"}]"
+        ],
+        "timeoutMs": 360000
+      }
+    ]
+  },
+  "artifacts": {
+    "directory": "../../artifacts/codebox/editor"
+  }
+}

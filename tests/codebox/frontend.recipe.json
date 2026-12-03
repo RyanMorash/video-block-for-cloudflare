@@ -1,0 +1,156 @@
+{
+  "schema": "wp-codebox/workspace-recipe/v1",
+  "metadata": {
+    "name": "vbfc-frontend",
+    "description": "Browser-probe the seeded posts: facade markup present, video.js initialises once the facade is in view (public and private/token videos), playlists switch entries, no page errors and no direct Cloudflare API calls from the browser."
+  },
+  "runtime": {
+    "backend": "wordpress",
+    "wp": "latest",
+    "phpVersion": "8.3"
+  },
+  "inputs": {
+    "extra_plugins": [
+      {
+        "source": "../..",
+        "slug": "video-block-for-cloudflare",
+        "pluginFile": "video-block-for-cloudflare/video-block-for-cloudflare.php",
+        "activate": true,
+        "metadata": {
+          "kind": "component",
+          "slug": "video-block-for-cloudflare"
+        }
+      },
+      {
+        "source": "./cf-api-mock",
+        "slug": "vbfc-cf-api-mock",
+        "pluginFile": "vbfc-cf-api-mock/cf-api-mock.php",
+        "loadAs": "mu-plugin",
+        "activate": false
+      }
+    ],
+    "pluginRuntime": {
+      "wpConfigDefines": {
+        "WP_HTTP_BLOCK_EXTERNAL": true
+      },
+      "healthProbes": [
+        {
+          "name": "vbfc-active",
+          "type": "plugin-active",
+          "pluginFile": "video-block-for-cloudflare/video-block-for-cloudflare.php"
+        }
+      ]
+    }
+  },
+  "workflow": {
+    "steps": [
+      {
+        "command": "wordpress.ensure-plugin-active",
+        "args": [
+          "plugin=video-block-for-cloudflare"
+        ]
+      },
+      {
+        "command": "wordpress.run-php",
+        "args": [
+          "code-file=./tests/codebox/seed.php"
+        ],
+        "timeoutMs": 120000
+      },
+      {
+        "command": "wordpress.browser-probe",
+        "args": [
+          "url=/?name=vbfc-smoke-block",
+          "wait-for=load",
+          "capture=console,errors,network,html,screenshot",
+          "assert=exists:figure.wp-block-vbfc-video.vbfc-player",
+          "assert=exists:.vbfc-player__facade[data-vbfc-player]",
+          "assert=exists:figcaption.wp-element-caption",
+          "assert=no-page-errors",
+          "assert=request-count-by-host:api.cloudflare.com<=0",
+          "network-policy=block",
+          "record-external=true"
+        ],
+        "timeoutMs": 180000
+      },
+      {
+        "command": "wordpress.browser-actions",
+        "args": [
+          "url=/?name=vbfc-smoke-block",
+          "step-timeout=30s",
+          "timeout=150s",
+          "capture=steps,console,errors,network,html,screenshot",
+          "network-policy=block",
+          "record-external=true",
+          "steps-json=[{\"kind\": \"waitFor\", \"selector\": \"figure.wp-block-vbfc-video .vbfc-player__facade.is-upgraded .video-js.vjs-vbfc\"}, {\"kind\": \"expect\", \"selector\": \"figure.wp-block-vbfc-video .video-js.vjs-vbfc\", \"state\": \"visible\"}, {\"kind\": \"screenshot\", \"name\": \"public-player\"}]"
+        ],
+        "timeoutMs": 200000
+      },
+      {
+        "command": "wordpress.browser-actions",
+        "args": [
+          "url=/?name=vbfc-smoke-private",
+          "step-timeout=30s",
+          "timeout=150s",
+          "capture=steps,console,errors,network,html,screenshot",
+          "network-policy=block",
+          "record-external=true",
+          "steps-json=[{\"kind\": \"waitFor\", \"selector\": \".vbfc-player__facade.is-upgraded .video-js.vjs-vbfc\"}, {\"kind\": \"expect\", \"selector\": \".vbfc-player__error\", \"state\": \"hidden\"}, {\"kind\": \"screenshot\", \"name\": \"private-player\"}]"
+        ],
+        "timeoutMs": 200000
+      },
+      {
+        "command": "wordpress.browser-actions",
+        "args": [
+          "url=/?name=vbfc-smoke-playlist",
+          "step-timeout=30s",
+          "timeout=150s",
+          "capture=steps,console,errors,html,screenshot",
+          "network-policy=block",
+          "steps-json=[{\"kind\": \"waitFor\", \"selector\": \".wp-block-vbfc-playlist .vbfc-playlist__entries > li:nth-child(1) .vbfc-playlist__entry-button\"}, {\"kind\": \"expect\", \"selector\": \".wp-block-vbfc-playlist .vbfc-playlist__entries > li:nth-child(1).is-active\", \"state\": \"visible\"}, {\"kind\": \"click\", \"selector\": \".wp-block-vbfc-playlist .vbfc-playlist__entries > li:nth-child(2) .vbfc-playlist__entry-button\"}, {\"kind\": \"expect\", \"selector\": \".wp-block-vbfc-playlist .vbfc-playlist__entries > li:nth-child(2).is-active\", \"state\": \"visible\"}, {\"kind\": \"waitFor\", \"selector\": \".wp-block-vbfc-playlist .vbfc-playlist__stage .video-js.vjs-vbfc\"}, {\"kind\": \"screenshot\", \"name\": \"playlist\"}]"
+        ],
+        "timeoutMs": 200000
+      },
+      {
+        "command": "wordpress.browser-probe",
+        "args": [
+          "url=/?name=vbfc-smoke-shortcode",
+          "wait-for=load",
+          "capture=errors,html",
+          "assert=count:[data-vbfc-player]>=2",
+          "assert=no-page-errors",
+          "network-policy=block"
+        ],
+        "timeoutMs": 120000
+      },
+      {
+        "command": "wordpress.browser-probe",
+        "args": [
+          "url=/?name=vbfc-smoke-embed",
+          "wait-for=load",
+          "capture=errors,html",
+          "assert=exists:[data-vbfc-player]",
+          "assert=no-page-errors",
+          "network-policy=block"
+        ],
+        "timeoutMs": 120000
+      },
+      {
+        "command": "wordpress.browser-probe",
+        "args": [
+          "url=/?name=vbfc-smoke-block",
+          "wait-for=load",
+          "profile=low-end-mobile-slow-4g",
+          "capture=performance",
+          "assert=advisory:lcp_ms<=2500",
+          "network-policy=block"
+        ],
+        "timeoutMs": 180000,
+        "advisory": true
+      }
+    ]
+  },
+  "artifacts": {
+    "directory": "../../artifacts/codebox/frontend"
+  }
+}

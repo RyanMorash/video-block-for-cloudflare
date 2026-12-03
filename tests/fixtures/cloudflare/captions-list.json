@@ -1,0 +1,25 @@
+{
+  "result": [
+    {
+      "language": "en",
+      "label": "English",
+      "generated": false,
+      "status": "ready"
+    },
+    {
+      "language": "fr",
+      "label": "Français (auto-generated)",
+      "generated": true,
+      "status": "ready"
+    },
+    {
+      "language": "de",
+      "label": "Deutsch (auto-generated)",
+      "generated": true,
+      "status": "inprogress"
+    }
+  ],
+  "success": true,
+  "errors": [],
+  "messages": []
+}

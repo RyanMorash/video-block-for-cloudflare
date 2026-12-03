@@ -1,0 +1,9 @@
+{
+  "__comment": "tus creation (POST /stream?direct_user=true) has no JSON body; CF_Mock answers 201 with these headers. {length} is replaced.",
+  "headers": {
+    "location": "https://upload.cloudflarestream.com/tus/d0c1e2f3a4b5c6d7e8f9a0b1c2d3e4f5?tusv2=true",
+    "stream-media-id": "d0c1e2f3a4b5c6d7e8f9a0b1c2d3e4f5",
+    "tus-resumable": "1.0.0",
+    "access-control-expose-headers": "Location, Stream-Media-Id"
+  }
+}

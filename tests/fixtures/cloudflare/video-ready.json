@@ -1,0 +1,54 @@
+{
+  "result": {
+    "uid": "ea95132c15732412d22c1476fa83f27a",
+    "creator": "wp-1-1",
+    "thumbnail": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/ea95132c15732412d22c1476fa83f27a/thumbnails/thumbnail.jpg",
+    "thumbnailTimestampPct": 0.1,
+    "readyToStream": true,
+    "readyToStreamAt": "2026-11-20T10:16:40.522Z",
+    "status": {
+      "state": "ready",
+      "pctComplete": "100.000000",
+      "errorReasonCode": "",
+      "errorReasonText": ""
+    },
+    "meta": {
+      "name": "Mountain sunrise timelapse",
+      "filename": "mountain-sunrise-timelapse.mp4",
+      "filetype": "video/mp4",
+      "wp_site": "http://example.org",
+      "description": "Intro to the trail."
+    },
+    "created": "2026-11-20T10:15:02.118Z",
+    "modified": "2026-11-20T10:16:40.522Z",
+    "scheduledDeletion": null,
+    "size": 48123456,
+    "preview": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/ea95132c15732412d22c1476fa83f27a/watch",
+    "allowedOrigins": [],
+    "requireSignedURLs": false,
+    "uploaded": "2026-11-20T10:15:02.118Z",
+    "uploadExpiry": null,
+    "maxSizeBytes": null,
+    "maxDurationSeconds": 21600,
+    "duration": 125.5,
+    "input": {
+      "width": 1920,
+      "height": 1080
+    },
+    "playback": {
+      "hls": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/ea95132c15732412d22c1476fa83f27a/manifest/video.m3u8",
+      "dash": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/ea95132c15732412d22c1476fa83f27a/manifest/video.mpd"
+    },
+    "watermark": null,
+    "clippedFrom": null,
+    "publicDetails": {
+      "title": null,
+      "share_link": null,
+      "channel_link": null,
+      "logo": null
+    }
+  },
+  "success": true,
+  "errors": [],
+  "messages": []
+}

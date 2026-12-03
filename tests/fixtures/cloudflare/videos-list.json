@@ -1,0 +1,201 @@
+{
+  "result": [
+    {
+      "uid": "ea95132c15732412d22c1476fa83f27a",
+      "creator": "wp-1-1",
+      "thumbnail": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/ea95132c15732412d22c1476fa83f27a/thumbnails/thumbnail.jpg",
+      "thumbnailTimestampPct": 0.1,
+      "readyToStream": true,
+      "readyToStreamAt": "2026-11-20T10:16:40.522Z",
+      "status": {
+        "state": "ready",
+        "pctComplete": "100.000000",
+        "errorReasonCode": "",
+        "errorReasonText": ""
+      },
+      "meta": {
+        "name": "Mountain sunrise timelapse",
+        "filename": "mountain-sunrise-timelapse.mp4",
+        "filetype": "video/mp4",
+        "wp_site": "http://example.org"
+      },
+      "created": "2026-11-20T10:15:02.118Z",
+      "modified": "2026-11-20T10:16:40.522Z",
+      "scheduledDeletion": null,
+      "size": 48123456,
+      "preview": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/ea95132c15732412d22c1476fa83f27a/watch",
+      "allowedOrigins": [],
+      "requireSignedURLs": false,
+      "uploaded": "2026-11-20T10:15:02.118Z",
+      "uploadExpiry": null,
+      "maxSizeBytes": null,
+      "maxDurationSeconds": 21600,
+      "duration": 125.5,
+      "input": {
+        "width": 1920,
+        "height": 1080
+      },
+      "playback": {
+        "hls": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/ea95132c15732412d22c1476fa83f27a/manifest/video.m3u8",
+        "dash": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/ea95132c15732412d22c1476fa83f27a/manifest/video.mpd"
+      },
+      "watermark": null,
+      "clippedFrom": null,
+      "publicDetails": {
+        "title": null,
+        "share_link": null,
+        "channel_link": null,
+        "logo": null
+      }
+    },
+    {
+      "uid": "6b9e68b07dfee8cc2d116e4c51d6a957",
+      "creator": "wp-1-1",
+      "thumbnail": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/6b9e68b07dfee8cc2d116e4c51d6a957/thumbnails/thumbnail.jpg",
+      "thumbnailTimestampPct": 0.1,
+      "readyToStream": false,
+      "readyToStreamAt": null,
+      "status": {
+        "state": "inprogress",
+        "pctComplete": "42.500000",
+        "errorReasonCode": "",
+        "errorReasonText": ""
+      },
+      "meta": {
+        "name": "Product demo",
+        "filename": "product-demo.mp4",
+        "filetype": "video/mp4",
+        "wp_site": "http://example.org"
+      },
+      "created": "2026-11-28T09:00:00.000Z",
+      "modified": "2026-11-20T10:16:40.522Z",
+      "scheduledDeletion": null,
+      "size": 0,
+      "preview": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/6b9e68b07dfee8cc2d116e4c51d6a957/watch",
+      "allowedOrigins": [],
+      "requireSignedURLs": false,
+      "uploaded": "2026-11-28T09:00:00.000Z",
+      "uploadExpiry": null,
+      "maxSizeBytes": null,
+      "maxDurationSeconds": 21600,
+      "duration": -1,
+      "input": {
+        "width": -1,
+        "height": -1
+      },
+      "playback": {
+        "hls": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/6b9e68b07dfee8cc2d116e4c51d6a957/manifest/video.m3u8",
+        "dash": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/6b9e68b07dfee8cc2d116e4c51d6a957/manifest/video.mpd"
+      },
+      "watermark": null,
+      "clippedFrom": null,
+      "publicDetails": {
+        "title": null,
+        "share_link": null,
+        "channel_link": null,
+        "logo": null
+      }
+    },
+    {
+      "uid": "0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e",
+      "creator": "wp-1-1",
+      "thumbnail": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e/thumbnails/thumbnail.jpg",
+      "thumbnailTimestampPct": 0.1,
+      "readyToStream": true,
+      "readyToStreamAt": "2026-11-20T10:16:40.522Z",
+      "status": {
+        "state": "ready",
+        "pctComplete": "100.000000",
+        "errorReasonCode": "",
+        "errorReasonText": ""
+      },
+      "meta": {
+        "name": "Private board update",
+        "filename": "private-board-update.mp4",
+        "filetype": "video/mp4",
+        "wp_site": "http://example.org"
+      },
+      "created": "2026-11-18T08:00:00.000Z",
+      "modified": "2026-11-20T10:16:40.522Z",
+      "scheduledDeletion": null,
+      "size": 48123456,
+      "preview": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e/watch",
+      "allowedOrigins": [],
+      "requireSignedURLs": true,
+      "uploaded": "2026-11-18T08:00:00.000Z",
+      "uploadExpiry": null,
+      "maxSizeBytes": null,
+      "maxDurationSeconds": 21600,
+      "duration": 600.0,
+      "input": {
+        "width": 1920,
+        "height": 1080
+      },
+      "playback": {
+        "hls": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e/manifest/video.m3u8",
+        "dash": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e/manifest/video.mpd"
+      },
+      "watermark": null,
+      "clippedFrom": null,
+      "publicDetails": {
+        "title": null,
+        "share_link": null,
+        "channel_link": null,
+        "logo": null
+      }
+    },
+    {
+      "uid": "1f2e3d4c5b6a79880f1e2d3c4b5a6978",
+      "creator": "wp-1-1",
+      "thumbnail": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/1f2e3d4c5b6a79880f1e2d3c4b5a6978/thumbnails/thumbnail.jpg",
+      "thumbnailTimestampPct": 0.1,
+      "readyToStream": false,
+      "readyToStreamAt": null,
+      "status": {
+        "state": "error",
+        "pctComplete": "0",
+        "errorReasonCode": "ERR_NON_VIDEO",
+        "errorReasonText": "The file was not recognized as a valid video file."
+      },
+      "meta": {
+        "name": "Broken upload",
+        "filename": "broken-upload.mp4",
+        "filetype": "video/mp4",
+        "wp_site": "http://example.org"
+      },
+      "created": "2026-11-15T08:00:00.000Z",
+      "modified": "2026-11-20T10:16:40.522Z",
+      "scheduledDeletion": null,
+      "size": 1024,
+      "preview": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/1f2e3d4c5b6a79880f1e2d3c4b5a6978/watch",
+      "allowedOrigins": [],
+      "requireSignedURLs": false,
+      "uploaded": "2026-11-15T08:00:00.000Z",
+      "uploadExpiry": null,
+      "maxSizeBytes": null,
+      "maxDurationSeconds": 21600,
+      "duration": -1,
+      "input": {
+        "width": -1,
+        "height": -1
+      },
+      "playback": {
+        "hls": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/1f2e3d4c5b6a79880f1e2d3c4b5a6978/manifest/video.m3u8",
+        "dash": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/1f2e3d4c5b6a79880f1e2d3c4b5a6978/manifest/video.mpd"
+      },
+      "watermark": null,
+      "clippedFrom": null,
+      "publicDetails": {
+        "title": null,
+        "share_link": null,
+        "channel_link": null,
+        "logo": null
+      }
+    }
+  ],
+  "success": true,
+  "errors": [],
+  "messages": [],
+  "total": 4,
+  "range": 4
+}

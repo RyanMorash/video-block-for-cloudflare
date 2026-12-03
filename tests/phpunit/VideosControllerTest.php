@@ -1,0 +1,452 @@
+<?php
+/**
+ * Rest\Videos_Controller (spec §4.4 /videos*).
+ *
+ * @package VideoBlockForCloudflare\Tests
+ */
+
+use VideoBlockForCloudflare\Attachment;
+use VideoBlockForCloudflare\Privacy;
+
+/**
+ * @covers \VideoBlockForCloudflare\Rest\Videos_Controller
+ */
+class VideosControllerTest extends VBFC_TestCase {
+
+	public function set_up() {
+		parent::set_up();
+		$this->require_classes( 'Rest\Videos_Controller', 'Attachment', 'Privacy' );
+	}
+
+	/* ----- GET /videos (remote listing) ----- */
+
+	public function test_list_remote_videos() {
+		$this->login( 'author' );
+		$imported = $this->create_stream_attachment();
+		CF_Mock::reset();
+
+		$response = $this->rest(
+			'GET',
+			'/vbfc/v1/videos',
+			array(
+				'search' => 'mountain',
+				'limit'  => 10,
+			)
+		);
+		$this->assertStatus( 200, $response );
+		$request = CF_Mock::last_request( 'GET', '#^/stream$#' );
+		$this->assertSame( 'mountain', $request['query']['search'] );
+
+		$data  = $response->get_data();
+		$items = isset( $data['videos'] ) ? $data['videos'] : $data;
+		$this->assertCount( 1, $items );
+		$this->assertSame( CF_Mock::UID_READY, $items[0]['uid'] );
+		$this->assertSame( $imported, (int) $items[0]['attachment_id'] );
+	}
+
+	public function test_list_caps_limit() {
+		$this->login( 'author' );
+		$response = $this->rest( 'GET', '/vbfc/v1/videos', array( 'limit' => 5000 ) );
+		$request  = CF_Mock::last_request( 'GET', '#^/stream$#' );
+		if ( $request ) {
+			$this->assertLessThanOrEqual( 100, (int) $request['query']['limit'] );
+		} else {
+			$this->assertSame( 400, $response->get_status(), 'limit > 100 is clamped or rejected' );
+		}
+	}
+
+	public function test_list_permissions() {
+		$this->assertForbidden( $this->rest( 'GET', '/vbfc/v1/videos' ) );
+		$this->login( 'subscriber' );
+		$this->assertForbidden( $this->rest( 'GET', '/vbfc/v1/videos' ) );
+	}
+
+	/* ----- POST /videos/import ----- */
+
+	public function test_import_by_uid() {
+		$this->login( 'author' );
+		$response = $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'uid' => CF_Mock::UID_READY ) );
+		$this->assertStatus( 200, $response );
+		$data = $response->get_data();
+		$this->assertSame( CF_Mock::UID_READY, $data['uid'] );
+		$this->assertSame( Attachment::find_by_uid( CF_Mock::UID_READY ), (int) $data['id'] );
+		$this->assertSame( 'ready', $data['status'] );
+
+		$again = $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'uid' => CF_Mock::UID_READY ) );
+		$this->assertSame( (int) $data['id'], (int) $again->get_data()['id'], 'Import is idempotent' );
+	}
+
+	public function test_import_by_stream_url() {
+		$this->login( 'author' );
+		$response = $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'url' => 'https://customer-' . CF_Mock::CUSTOMER_CODE . '.cloudflarestream.com/' . CF_Mock::UID_READY . '/watch' ) );
+		$this->assertStatus( 200, $response );
+		$this->assertSame( CF_Mock::UID_READY, $response->get_data()['uid'] );
+		$this->assertSame( 0, CF_Mock::count( 'POST', '#^/stream/copy$#' ) );
+	}
+
+	public function test_import_by_other_url_copies() {
+		$this->login( 'author' );
+		$response = $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'url' => 'https://media.example.net/clip.mp4' ) );
+		$this->assertStatus( 200, $response );
+		$copy = CF_Mock::last_request( 'POST', '#^/stream/copy$#' );
+		$this->assertNotNull( $copy );
+		$this->assertSame( 'https://media.example.net/clip.mp4', $copy['json']['url'] );
+		$this->assertGreaterThan( 0, Attachment::find_by_uid( $response->get_data()['uid'] ) );
+	}
+
+	public function test_import_invalid() {
+		$this->login( 'author' );
+		$this->assertErrorStatus( 400, $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'uid' => 'nope' ) ) );
+		$this->assertErrorStatus( 400, $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'url' => 'javascript:alert(1)' ) ) );
+		$this->assertErrorStatus( 400, $this->rest( 'POST', '/vbfc/v1/videos/import', array() ) );
+		$this->assertSame( 0, CF_Mock::count( 'POST' ) );
+	}
+
+	public function test_import_unknown_remote_uid() {
+		$this->login( 'author' );
+		CF_Mock::set_video( CF_Mock::UID_CLIP, 'missing' );
+		$this->assertErrorStatus( 404, $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'uid' => CF_Mock::UID_CLIP ) ) );
+		$this->assertSame( 0, Attachment::find_by_uid( CF_Mock::UID_CLIP ) );
+	}
+
+	public function test_import_not_configured() {
+		$this->unconfigure();
+		$this->login( 'author' );
+		$this->assertErrorStatus( 400, $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'uid' => CF_Mock::UID_READY ) ), 'vbfc_not_configured' );
+	}
+
+	/* ----- GET /videos/{id} ----- */
+
+	public function test_get_video_syncs_when_stale() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		update_post_meta( $id, '_vbfc_synced_at', time() - 120 );
+		CF_Mock::reset();
+		$response = $this->rest( 'GET', '/vbfc/v1/videos/' . $id );
+		$this->assertStatus( 200, $response );
+		$this->assertSame( CF_Mock::UID_READY, $response->get_data()['uid'] );
+		$this->assertSame( 1, CF_Mock::count( 'GET', '#^/stream/' . CF_Mock::UID_READY . '$#' ) );
+	}
+
+	public function test_get_video_fresh_does_not_sync() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		update_post_meta( $id, '_vbfc_synced_at', time() );
+		CF_Mock::reset();
+		$this->assertStatus( 200, $this->rest( 'GET', '/vbfc/v1/videos/' . $id ) );
+		$this->assertSame( 0, CF_Mock::count( 'GET' ) );
+	}
+
+	public function test_get_video_permissions() {
+		$owner = $this->login( 'author' );
+		$id    = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'author' => $owner ) );
+		$this->login( 'author' );
+		$this->assertForbidden( $this->rest( 'GET', '/vbfc/v1/videos/' . $id ) );
+		wp_set_current_user( 0 );
+		$this->assertForbidden( $this->rest( 'GET', '/vbfc/v1/videos/' . $id ) );
+	}
+
+	/* ----- POST /videos/{id} ----- */
+
+	public function test_update_pushes_to_stream() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		CF_Mock::reset();
+		$response = $this->rest(
+			'POST',
+			'/vbfc/v1/videos/' . $id,
+			array(
+				'title'           => 'Sunrise <b>over</b> the ridge',
+				'description'     => "00:00 Intro\n01:00 Summit",
+				'privacy'         => Privacy::PRIVATE,
+				'display_embed'   => false,
+				'rating'          => 'PG-13',
+				'thumbnail_time'  => 25.1,
+				'allowed_origins' => array( 'example.org', 'cdn.example.org' ),
+			)
+		);
+		$this->assertStatus( 200, $response );
+		$data = $response->get_data();
+
+		$post = get_post( $id );
+		$this->assertSame( 'Sunrise over the ridge', wp_strip_all_tags( $post->post_title ) );
+		$this->assertStringNotContainsString( '<b>', $post->post_title );
+		$this->assertSame( "00:00 Intro\n01:00 Summit", $post->post_content );
+		$this->assertSame( Privacy::PRIVATE, Attachment::get_privacy( $id ) );
+		$this->assertSame( 'PG-13', get_post_meta( $id, '_vbfc_rating', true ) );
+		$this->assertFalse( (bool) get_post_meta( $id, '_vbfc_display_embed', true ) );
+		$this->assertStringContainsString( 'Summit', get_post_meta( $id, '_vbfc_chapters_vtt', true ), 'Chapters VTT is regenerated from the description' );
+
+		$this->assertSame( Privacy::PRIVATE, $data['privacy'] );
+		$this->assertTrue( $data['is_private'] );
+		$this->assertSame( 'PG-13', $data['rating'] );
+		$this->assertFalse( $data['display_embed'] );
+		$this->assertCount( 2, $data['chapters'] );
+
+		$push = CF_Mock::last_request( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#' );
+		$this->assertNotNull( $push, 'Changes are pushed to Cloudflare' );
+		$this->assertSame( 'Sunrise over the ridge', wp_strip_all_tags( $push['json']['meta']['name'] ) );
+		$this->assertSame( "00:00 Intro\n01:00 Summit", $push['json']['meta']['description'] );
+		$this->assertTrue( $push['json']['requireSignedURLs'] );
+		$this->assertEqualsWithDelta( 25.1 / 125.5, $push['json']['thumbnailTimestampPct'], 0.001 );
+		$this->assertEqualsCanonicalizing( array( 'example.org', 'cdn.example.org' ), $push['json']['allowedOrigins'] );
+		$this->assertTrue( (bool) get_post_meta( $id, '_vbfc_require_signed', true ) );
+	}
+
+	public function test_update_site_default_privacy_resolves_site_setting() {
+		$this->login();
+		$this->configure( array( 'private_for_site' => true ) );
+		$id = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'privacy' => Privacy::PUBLIC ) );
+		CF_Mock::reset();
+		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/videos/' . $id, array( 'privacy' => Privacy::SITE_DEFAULT ) ) );
+		$this->assertTrue( CF_Mock::last_request( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#' )['json']['requireSignedURLs'] );
+
+		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/videos/' . $id, array( 'privacy' => Privacy::PUBLIC ) ) );
+		$this->assertFalse( CF_Mock::last_request( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#' )['json']['requireSignedURLs'] );
+	}
+
+	public function test_update_rejects_invalid_rating() {
+		$this->login();
+		$id       = $this->create_stream_attachment();
+		$response = $this->rest( 'POST', '/vbfc/v1/videos/' . $id, array( 'rating' => 'NC-17<script>' ) );
+		if ( 200 === $response->get_status() ) {
+			$this->assertNotSame( 'NC-17<script>', get_post_meta( $id, '_vbfc_rating', true ) );
+		} else {
+			$this->assertSame( 400, $response->get_status() );
+		}
+		$this->assertContains( (string) get_post_meta( $id, '_vbfc_rating', true ), array( '', 'G', 'PG-13', 'R-17', 'X-18' ) );
+	}
+
+	public function test_update_allow_download_toggles_downloads() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		CF_Mock::reset();
+		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/videos/' . $id, array( 'allow_download' => true ) ) );
+		$this->assertSame( 1, CF_Mock::count( 'POST', '#^/stream/' . CF_Mock::UID_READY . '/downloads$#' ) );
+		$this->assertTrue( (bool) get_post_meta( $id, '_vbfc_allow_download', true ) );
+
+		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/videos/' . $id, array( 'allow_download' => false ) ) );
+		$this->assertSame( 1, CF_Mock::count( 'DELETE', '#^/stream/' . CF_Mock::UID_READY . '/downloads$#' ) );
+		$this->assertFalse( (bool) get_post_meta( $id, '_vbfc_allow_download', true ) );
+	}
+
+	public function test_update_allow_download_blocked_by_site_switch() {
+		$this->login();
+		$this->configure( array( 'download_disabled' => true ) );
+		$id = $this->create_stream_attachment();
+		CF_Mock::reset();
+		$this->rest( 'POST', '/vbfc/v1/videos/' . $id, array( 'allow_download' => true ) );
+		$this->assertSame( 0, CF_Mock::count( 'POST', '#/downloads$#' ) );
+	}
+
+	public function test_update_poster_id() {
+		$this->login();
+		$id       = $this->create_stream_attachment();
+		$poster   = self::factory()->attachment->create_object(
+			array(
+				'file'           => 'poster.jpg',
+				'post_mime_type' => 'image/jpeg',
+			)
+		);
+		$response = $this->rest( 'POST', '/vbfc/v1/videos/' . $id, array( 'poster_id' => $poster ) );
+		$this->assertStatus( 200, $response );
+		$this->assertSame( $poster, (int) get_post_meta( $id, '_vbfc_poster_id', true ) );
+		$this->assertSame( $poster, (int) $response->get_data()['poster_id'] );
+	}
+
+	public function test_update_permissions() {
+		$owner = $this->login( 'author' );
+		$id    = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'author' => $owner ) );
+		$this->login( 'contributor' );
+		$this->assertForbidden( $this->rest( 'POST', '/vbfc/v1/videos/' . $id, array( 'title' => 'Hacked' ) ) );
+		$this->assertNotSame( 'Hacked', get_post( $id )->post_title );
+		$this->assertSame( 0, CF_Mock::count( 'POST', '#^/stream/[a-f0-9]{32}$#' ) );
+	}
+
+	public function test_update_not_configured() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		$this->unconfigure();
+		$this->assertErrorStatus( 400, $this->rest( 'POST', '/vbfc/v1/videos/' . $id, array( 'title' => 'x' ) ), 'vbfc_not_configured' );
+	}
+
+	public function test_update_api_error_is_reported() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		CF_Mock::respond( 'POST', '#^/stream/[a-f0-9]{32}$#', 403, CF_Mock::fixture( 'error-auth' ) );
+		$response = $this->rest( 'POST', '/vbfc/v1/videos/' . $id, array( 'title' => 'x' ) );
+		$this->assertGreaterThanOrEqual( 400, $response->get_status() );
+	}
+
+	/* ----- DELETE /videos/{id} ----- */
+
+	public function test_delete() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		CF_Mock::reset();
+		$response = $this->rest( 'DELETE', '/vbfc/v1/videos/' . $id );
+		$this->assertStatus( 200, $response );
+		$this->assertTrue( $response->get_data()['deleted'] );
+		$this->assertNull( get_post( $id ) );
+		$this->assertSame( 1, CF_Mock::count( 'DELETE', '#^/stream/' . CF_Mock::UID_READY . '$#' ) );
+	}
+
+	public function test_delete_permissions() {
+		$owner = $this->login( 'author' );
+		$id    = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'author' => $owner ) );
+		$this->login( 'author' );
+		$this->assertForbidden( $this->rest( 'DELETE', '/vbfc/v1/videos/' . $id ) );
+		$this->assertNotNull( get_post( $id ) );
+	}
+
+	/* ----- GET /videos/{id}/status ----- */
+
+	public function test_status_forces_sync() {
+		$this->login();
+		$id = $this->create_stream_attachment( CF_Mock::UID_PROCESSING, array(), CF_Mock::video( CF_Mock::UID_PROCESSING, 'processing' ) );
+		update_post_meta( $id, '_vbfc_synced_at', time() );
+		CF_Mock::reset();
+		CF_Mock::set_video( CF_Mock::UID_PROCESSING, 'ready' );
+
+		$response = $this->rest( 'GET', '/vbfc/v1/videos/' . $id . '/status' );
+		$this->assertStatus( 200, $response );
+		$data = $response->get_data();
+		foreach ( array( 'status', 'pct', 'ready', 'error', 'duration', 'poster' ) as $key ) {
+			$this->assertArrayHasKey( $key, $data );
+		}
+		$this->assertSame( 'ready', $data['status'] );
+		$this->assertTrue( $data['ready'] );
+		$this->assertSame( 1, CF_Mock::count( 'GET', '#^/stream/' . CF_Mock::UID_PROCESSING . '$#' ) );
+	}
+
+	/* ----- POST /videos/{id}/promote ----- */
+
+	public function test_promote() {
+		$this->login();
+		add_filter( 'vbfc_use_copy_upload', '__return_true' );
+		$id       = $this->create_local_video();
+		$response = $this->rest( 'POST', '/vbfc/v1/videos/' . $id . '/promote' );
+		$this->assertStatus( 200, $response );
+		$this->assertMatchesRegularExpression( '/^[a-f0-9]{32}$/', $response->get_data()['uid'] );
+		$this->assertSame( $response->get_data()['uid'], Attachment::get_uid( $id ) );
+	}
+
+	public function test_promote_permissions() {
+		$owner = $this->login( 'author' );
+		$id    = $this->create_local_video( array( 'post_author' => $owner ) );
+		$this->login( 'contributor' );
+		$this->assertForbidden( $this->rest( 'POST', '/vbfc/v1/videos/' . $id . '/promote' ) );
+		$this->assertSame( 0, CF_Mock::count( 'POST' ) );
+	}
+
+	/* ----- clip / restore ----- */
+
+	public function test_clip_and_restore() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		CF_Mock::reset();
+
+		$response = $this->rest(
+			'POST',
+			'/vbfc/v1/videos/' . $id . '/clip',
+			array(
+				'start' => 2,
+				'end'   => 10,
+			)
+		);
+		$this->assertStatus( 200, $response );
+		$clip = CF_Mock::last_request( 'POST', '#^/stream/clip$#' );
+		$this->assertSame( CF_Mock::UID_READY, $clip['json']['clippedFromVideoUID'] );
+		$this->assertEquals( 2, $clip['json']['startTimeSeconds'] );
+		$this->assertEquals( 10, $clip['json']['endTimeSeconds'] );
+
+		$this->assertSame( CF_Mock::UID_CLIP, Attachment::get_uid( $id ) );
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_original_uid', true ) );
+		$this->assertNotSame( 'ready', get_post_meta( $id, '_vbfc_status', true ) );
+		$data = $response->get_data();
+		$this->assertSame( CF_Mock::UID_CLIP, $data['uid'] );
+		$this->assertSame( CF_Mock::UID_READY, $data['original_uid'] );
+		$this->assertSame( $id, Attachment::find_by_uid( CF_Mock::UID_CLIP ) );
+
+		// A second trim keeps the very first original.
+		$this->rest(
+			'POST',
+			'/vbfc/v1/videos/' . $id . '/clip',
+			array(
+				'start' => 3,
+				'end'   => 5,
+			)
+		);
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_original_uid', true ) );
+
+		CF_Mock::reset();
+		$response = $this->rest( 'POST', '/vbfc/v1/videos/' . $id . '/restore' );
+		$this->assertStatus( 200, $response );
+		$this->assertSame( CF_Mock::UID_READY, Attachment::get_uid( $id ) );
+		$this->assertSame( '', (string) get_post_meta( $id, '_vbfc_original_uid', true ) );
+		$this->assertSame( 1, CF_Mock::count( 'DELETE', '#^/stream/' . CF_Mock::UID_CLIP . '$#' ), 'The clip is deleted on restore' );
+		$this->assertSame( CF_Mock::UID_READY, $response->get_data()['uid'] );
+	}
+
+	public function test_clip_validation() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		$this->assertErrorStatus(
+			400,
+			$this->rest(
+				'POST',
+				'/vbfc/v1/videos/' . $id . '/clip',
+				array(
+					'start' => 10,
+					'end'   => 5,
+				)
+			)
+		);
+		$this->assertSame( 0, CF_Mock::count( 'POST', '#^/stream/clip$#' ) );
+	}
+
+	public function test_restore_without_original() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		$this->assertErrorStatus( 400, $this->rest( 'POST', '/vbfc/v1/videos/' . $id . '/restore' ) );
+	}
+
+	/* ----- GET /videos/{id}/download ----- */
+
+	public function test_download() {
+		$this->login();
+		$id       = $this->create_stream_attachment();
+		$response = $this->rest( 'GET', '/vbfc/v1/videos/' . $id . '/download' );
+		$this->assertStatus( 200, $response );
+		$data = $response->get_data();
+		$this->assertArrayHasKey( 'status', $data );
+		$this->assertArrayHasKey( 'url', $data );
+		$this->assertStringEndsWith( '/downloads/default.mp4', $data['url'] );
+	}
+
+	/* ----- route inventory ----- */
+
+	public function test_routes_registered() {
+		$routes = array_keys( $this->rest_server()->get_routes() );
+		$paths  = array(
+			'/vbfc/v1/videos',
+			'/vbfc/v1/videos/import',
+			'/vbfc/v1/videos/12',
+			'/vbfc/v1/videos/12/status',
+			'/vbfc/v1/videos/12/promote',
+			'/vbfc/v1/videos/12/clip',
+			'/vbfc/v1/videos/12/restore',
+			'/vbfc/v1/videos/12/download',
+		);
+		foreach ( $paths as $path ) {
+			$matched = false;
+			foreach ( $routes as $route ) {
+				if ( preg_match( '@^' . $route . '$@i', $path ) ) {
+					$matched = true;
+					break;
+				}
+			}
+			$this->assertTrue( $matched, "A route matches $path" );
+		}
+	}
+}
