@@ -72,6 +72,22 @@ final class Token_Signer {
 	}
 
 	/**
+	 * Read the `exp` claim of a token we signed (no signature check).
+	 *
+	 * @param string $token JWT.
+	 * @return int Unix expiry, or 0 if unreadable.
+	 */
+	public static function expires_of( string $token ): int {
+		$parts = explode( '.', $token );
+		if ( 3 !== count( $parts ) ) {
+			return 0;
+		}
+		$payload = base64_decode( strtr( $parts[1], '-_', '+/' ), true ); // phpcs:ignore WordPress.PHP.DiscouragedPHPFunctions.obfuscation_base64_decode -- JWT payload.
+		$claims  = is_string( $payload ) ? json_decode( $payload, true ) : null;
+		return is_array( $claims ) && isset( $claims['exp'] ) ? (int) $claims['exp'] : 0;
+	}
+
+	/**
 	 * Sign a playback token for a video.
 	 *
 	 * @param string $uid  Stream UID.

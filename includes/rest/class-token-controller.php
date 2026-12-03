@@ -230,11 +230,12 @@ final class Token_Controller {
 			return new WP_Error( 'vbfc_cannot_sign', __( 'Could not sign a playback token.', 'video-block-for-cloudflare' ), array( 'status' => 500 ) );
 		}
 
+		$expires   = Token_Signer::expires_of( $token );
 		$thumbnail = Utils::thumbnail_url( $token, $thumb_args );
 		$response  = rest_ensure_response(
 			array(
 				'token'     => $token,
-				'expires'   => time() + $ttl,
+				'expires'   => $expires > 0 ? $expires : time() + $ttl,
 				'hls'       => Utils::hls_url( $token ),
 				'dash'      => Utils::dash_url( $token ),
 				'poster'    => '' !== $custom_image ? $custom_image : $thumbnail,
