@@ -10,6 +10,7 @@
 
 namespace VideoBlockForCloudflare\Rest;
 
+use VideoBlockForCloudflare\Attachment;
 use VideoBlockForCloudflare\Playlists;
 
 defined( 'ABSPATH' ) || exit;
@@ -93,13 +94,13 @@ final class Playlists_Controller {
 				array(
 					'methods'             => \WP_REST_Server::EDITABLE,
 					'callback'            => array( $this, 'update_item' ),
-					'permission_callback' => array( $this, 'can_write' ),
+					'permission_callback' => array( $this, 'can_edit_item' ),
 					'args'                => $this->write_args( true ),
 				),
 				array(
 					'methods'             => \WP_REST_Server::DELETABLE,
 					'callback'            => array( $this, 'delete_item' ),
-					'permission_callback' => array( $this, 'can_write' ),
+					'permission_callback' => array( $this, 'can_edit_item' ),
 				),
 			)
 		);
@@ -154,6 +155,60 @@ final class Playlists_Controller {
 			return true;
 		}
 		return new \WP_Error( 'rest_forbidden', __( 'Sorry, you are not allowed to manage playlists.', 'video-block-for-cloudflare' ), array( 'status' => rest_authorization_required_code() ) );
+	}
+
+	/**
+	 * Permission to change or delete one playlist.
+	 *
+	 * @param \WP_REST_Request $request Request.
+	 * @return bool|\WP_Error
+	 */
+	public function can_edit_item( \WP_REST_Request $request ) {
+		$allowed = $this->can_write();
+		if ( true !== $allowed ) {
+			return $allowed;
+		}
+		$playlist = Playlists::get( (string) $request['id'] );
+		if ( ! $playlist ) {
+			return $this->not_found();
+		}
+		if ( Playlists::current_user_can_edit( $playlist ) ) {
+			return true;
+		}
+		return new \WP_Error( 'rest_forbidden', __( 'Sorry, you are not allowed to change this playlist.', 'video-block-for-cloudflare' ), array( 'status' => rest_authorization_required_code() ) );
+	}
+
+	/**
+	 * Reject private library videos the current user cannot edit: adding one to
+	 * a playlist published on a page would make it playable there.
+	 *
+	 * @param array $entries  Sanitized entries.
+	 * @param array $previous Entries already in the playlist (allowed as-is).
+	 * @return true|\WP_Error
+	 */
+	private function validate_entries( array $entries, array $previous = array() ) {
+		$known = array();
+		foreach ( $previous as $entry ) {
+			if ( is_array( $entry ) && ! empty( $entry['uid'] ) ) {
+				$known[ (string) $entry['uid'] ] = true;
+			}
+		}
+		foreach ( $entries as $entry ) {
+			$uid = (string) $entry['uid'];
+			if ( isset( $known[ $uid ] ) ) {
+				continue;
+			}
+			$id = Attachment::find_by_uid( $uid );
+			if ( $id && Attachment::needs_token( $id ) && ! current_user_can( 'edit_post', $id ) ) {
+				return new \WP_Error(
+					'vbfc_playlist_forbidden_video',
+					/* translators: %s: Stream video id. */
+					sprintf( __( 'You cannot add the private video %s to a playlist.', 'video-block-for-cloudflare' ), $uid ),
+					array( 'status' => 403 )
+				);
+			}
+		}
+		return true;
 	}
 
 	/**
@@ -218,12 +273,18 @@ final class Playlists_Controller {
 	 * @return \WP_REST_Response|\WP_Error
 	 */
 	public function create_item( \WP_REST_Request $request ) {
-		$title = (string) $request->get_param( 'title' );
+		$title   = (string) $request->get_param( 'title' );
+		$entries = Playlists::sanitize_entries( (array) $request->get_param( 'entries' ) );
+		$valid   = $this->validate_entries( $entries );
+		if ( is_wp_error( $valid ) ) {
+			return $valid;
+		}
 		$saved = Playlists::save(
 			array(
 				'title'       => '' !== trim( $title ) ? $title : __( 'Untitled playlist', 'video-block-for-cloudflare' ),
 				'description' => (string) $request->get_param( 'description' ),
-				'entries'     => (array) $request->get_param( 'entries' ),
+				'entries'     => $entries,
+				'author'      => get_current_user_id(),
 			)
 		);
 
@@ -263,6 +324,13 @@ final class Playlists_Controller {
 		foreach ( array( 'title', 'description', 'entries' ) as $key ) {
 			if ( array_key_exists( $key, $params ) && null !== $params[ $key ] ) {
 				$changes[ $key ] = $params[ $key ];
+			}
+		}
+		if ( isset( $changes['entries'] ) ) {
+			$changes['entries'] = Playlists::sanitize_entries( $changes['entries'] );
+			$valid              = $this->validate_entries( $changes['entries'], (array) ( $playlist['entries'] ?? array() ) );
+			if ( is_wp_error( $valid ) ) {
+				return $valid;
 			}
 		}
 
@@ -305,6 +373,8 @@ final class Playlists_Controller {
 			'description' => (string) ( $playlist['description'] ?? '' ),
 			'entries'     => $entries,
 			'count'       => count( $entries ),
+			'author'      => (int) ( $playlist['author'] ?? 0 ),
+			'can_edit'    => Playlists::current_user_can_edit( $playlist ),
 			'updated'     => (int) ( $playlist['updated'] ?? 0 ),
 		);
 

@@ -35,6 +35,14 @@ function defaultStrings() {
 			'This video could not be loaded. Please try again later.',
 			'video-block-for-cloudflare'
 		),
+		processingError: __(
+			'This video is still being processed. Please try again in a few minutes.',
+			'video-block-for-cloudflare'
+		),
+		videoError: __(
+			'This video is not available.',
+			'video-block-for-cloudflare'
+		),
 		download: __( 'Download video', 'video-block-for-cloudflare' ),
 		/* translators: %s: content rating such as R-17. */
 		ratingNotice: __(

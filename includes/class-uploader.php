@@ -26,18 +26,48 @@ final class Uploader {
 	const MAX_BASIC_BYTES = 209715200;
 
 	/**
-	 * Default maxDurationSeconds reserved for browser uploads.
+	 * Fallback maxDurationSeconds when neither the duration nor the size of a
+	 * browser upload is known.
 	 *
 	 * @var int
 	 */
 	const MAX_DURATION_SECONDS = 21600;
 
 	/**
-	 * Mutex lifetime.
+	 * Largest maxDurationSeconds Cloudflare Stream accepts (10 hours).
+	 *
+	 * @var int
+	 */
+	const MAX_DURATION_LIMIT = 36000;
+
+	/**
+	 * Smallest reservation (10 minutes).
+	 *
+	 * @var int
+	 */
+	const MIN_DURATION_RESERVATION = 600;
+
+	/**
+	 * Lowest bitrate assumed when estimating a duration from a file size (bits/s).
+	 *
+	 * @var int
+	 */
+	const MIN_ESTIMATE_BITRATE = 200000;
+
+	/**
+	 * Mutex lifetime without a heartbeat. Server uploads refresh the lock after
+	 * every chunk, so only a crashed upload ever lets it expire.
 	 *
 	 * @var int
 	 */
 	const LOCK_TTL = 600;
+
+	/**
+	 * Option name prefix of the promote mutex.
+	 *
+	 * @var string
+	 */
+	const LOCK_PREFIX = 'vbfc_lock_promote_';
 
 	/**
 	 * Promote a local video attachment to Cloudflare Stream (idempotent).
@@ -81,6 +111,12 @@ final class Uploader {
 		$uid    = '';
 		$method = '';
 
+		// Keep the mutex alive while a long server-side tus upload runs.
+		$heartbeat = static function () use ( $attachment_id ) {
+			self::refresh_lock( $attachment_id );
+		};
+		add_action( 'vbfc_tus_progress', $heartbeat );
+
 		try {
 			$url  = wp_get_attachment_url( $attachment_id );
 			$file = get_attached_file( $attachment_id );
@@ -109,12 +145,15 @@ final class Uploader {
 				}
 			}
 		} catch ( Api_Exception $e ) {
+			remove_action( 'vbfc_tus_progress', $heartbeat );
 			self::release_lock( $attachment_id );
 			return $e->to_wp_error();
 		} catch ( \Exception $e ) {
+			remove_action( 'vbfc_tus_progress', $heartbeat );
 			self::release_lock( $attachment_id );
 			return new WP_Error( 'vbfc_upload_failed', $e->getMessage(), array( 'status' => 500 ) );
 		}
+		remove_action( 'vbfc_tus_progress', $heartbeat );
 
 		$uid = Utils::sanitize_uid( $uid );
 		if ( '' === $uid ) {
@@ -272,21 +311,89 @@ final class Uploader {
 	}
 
 	/**
-	 * Take the promote mutex.
+	 * Seconds of video (maxDurationSeconds) to reserve for a browser upload.
+	 *
+	 * Stream deducts the reservation from the account's available storage
+	 * until the upload completes or its link expires, so it is sized per
+	 * upload: from the duration the browser read from the file (plus
+	 * headroom), else estimated from the file size at a very low bitrate.
+	 *
+	 * @param int    $size     File size in bytes (0 if unknown).
+	 * @param float  $duration Duration in seconds reported by the client (0 if unknown).
+	 * @param string $context  'direct' or 'tus'.
+	 * @return int
+	 */
+	public static function max_duration_for( int $size, float $duration = 0.0, string $context = 'direct' ): int {
+		if ( $duration > 0 ) {
+			$seconds = (int) ceil( $duration * 1.25 ) + 120;
+		} elseif ( $size > 0 ) {
+			$seconds = (int) ceil( $size * 8 / self::MIN_ESTIMATE_BITRATE );
+		} else {
+			$seconds = self::MAX_DURATION_SECONDS;
+		}
+		$seconds = max( self::MIN_DURATION_RESERVATION, min( self::MAX_DURATION_LIMIT, $seconds ) );
+
+		/**
+		 * Filters the maxDurationSeconds reserved for a browser upload.
+		 *
+		 * @param int    $seconds  Reservation (60–36000).
+		 * @param int    $size     File size in bytes (0 if unknown).
+		 * @param float  $duration Client-reported duration in seconds (0 if unknown).
+		 * @param string $context  'direct' or 'tus'.
+		 */
+		$seconds = (int) apply_filters( 'vbfc_upload_max_duration', $seconds, $size, $duration, $context );
+		return max( 60, min( self::MAX_DURATION_LIMIT, $seconds ) );
+	}
+
+	/**
+	 * Take the promote mutex (atomic: INSERT IGNORE on the unique option name,
+	 * the same technique as core's WP_Upgrader::create_lock()).
 	 *
 	 * @param int $attachment_id Attachment id.
 	 * @return bool
 	 */
 	private static function acquire_lock( int $attachment_id ): bool {
-		if ( add_post_meta( $attachment_id, '_vbfc_upload_lock', time(), true ) ) {
-			return true;
-		}
-		$locked_at = (int) get_post_meta( $attachment_id, '_vbfc_upload_lock', true );
-		if ( $locked_at && ( time() - $locked_at ) < self::LOCK_TTL ) {
+		global $wpdb;
+		$name = self::LOCK_PREFIX . $attachment_id;
+
+		// Back-compat: a lock taken by an older version (post meta).
+		$legacy = (int) get_post_meta( $attachment_id, '_vbfc_upload_lock', true );
+		if ( $legacy && ( time() - $legacy ) < self::LOCK_TTL ) {
 			return false;
 		}
-		update_post_meta( $attachment_id, '_vbfc_upload_lock', time() );
+
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$inserted = $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO `{$wpdb->options}` ( `option_name`, `option_value`, `autoload` ) VALUES ( %s, %s, 'no' ) /* LOCK */", $name, (string) time() ) );
+		if ( ! $inserted ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$locked_at = (int) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM `{$wpdb->options}` WHERE option_name = %s", $name ) );
+			if ( $locked_at && ( time() - $locked_at ) < self::LOCK_TTL ) {
+				return false;
+			}
+			// Stale lock (a crashed upload): take it over atomically.
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+			$taken = $wpdb->query( $wpdb->prepare( "UPDATE `{$wpdb->options}` SET option_value = %s WHERE option_name = %s AND option_value = %s", (string) time(), $name, (string) $locked_at ) );
+			if ( ! $taken ) {
+				return false;
+			}
+		}
+		wp_cache_delete( $name, 'options' );
+		wp_cache_delete( 'notoptions', 'options' );
+		delete_post_meta( $attachment_id, '_vbfc_upload_lock' );
 		return true;
+	}
+
+	/**
+	 * Refresh the promote mutex while an upload is making progress.
+	 *
+	 * @param int $attachment_id Attachment id.
+	 * @return void
+	 */
+	private static function refresh_lock( int $attachment_id ): void {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->update( $wpdb->options, array( 'option_value' => (string) time() ), array( 'option_name' => self::LOCK_PREFIX . $attachment_id ) );
+		wp_cache_delete( self::LOCK_PREFIX . $attachment_id, 'options' );
 	}
 
 	/**
@@ -296,6 +403,10 @@ final class Uploader {
 	 * @return void
 	 */
 	private static function release_lock( int $attachment_id ): void {
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+		$wpdb->delete( $wpdb->options, array( 'option_name' => self::LOCK_PREFIX . $attachment_id ) );
+		wp_cache_delete( self::LOCK_PREFIX . $attachment_id, 'options' );
 		delete_post_meta( $attachment_id, '_vbfc_upload_lock' );
 	}
 

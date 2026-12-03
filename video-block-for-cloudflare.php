@@ -1,15 +1,14 @@
 <?php
 /**
- * Plugin Name:       Video Block for Cloudflare Stream
+ * Plugin Name:       Video Block for Cloudflare
  * Description:       Host, manage and play videos with Cloudflare Stream: a VideoPress-style video block, playlists, media library integration, resumable uploads, captions, chapters, privacy and a video.js player.
  * Version:           1.0.0
- * Requires at least: 6.6
+ * Requires at least: 6.7
  * Requires PHP:      7.4
  * Author:            Ryan Morash
  * License:           GPL-3.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-3.0.html
  * Text Domain:       video-block-for-cloudflare
- * Domain Path:       /languages
  *
  * @package VideoBlockForCloudflare
  */

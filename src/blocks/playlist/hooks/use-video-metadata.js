@@ -184,17 +184,25 @@ export default function useVideoMetadata( entries ) {
 		const missing = () => uids.some( ( uid ) => uid && ! cache.has( uid ) );
 
 		if ( ! missing() ) {
+			// A scan started for a previous set of uids may have been cancelled
+			// before it could clear the flag.
+			setIsResolving( false );
 			return undefined;
 		}
 
 		const resolve = async () => {
 			setIsResolving( true );
-			let more = true;
-			while ( ! cancelled && missing() && more ) {
-				more = await fetchNextPage();
-			}
-			if ( ! cancelled ) {
-				setIsResolving( false );
+			try {
+				let more = true;
+				while ( ! cancelled && missing() && more ) {
+					more = await fetchNextPage();
+				}
+			} catch {
+				// Unknown uids simply stay unresolved.
+			} finally {
+				if ( ! cancelled ) {
+					setIsResolving( false );
+				}
 			}
 		};
 		resolve();

@@ -31,7 +31,6 @@
   "files": [
     "build",
     "includes",
-    "languages",
     "video-block-for-cloudflare.php",
     "uninstall.php",
     "readme.txt",

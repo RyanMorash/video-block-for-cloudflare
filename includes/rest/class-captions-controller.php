@@ -482,25 +482,112 @@ final class Captions_Controller {
 			return new WP_Error( 'vbfc_invalid_language', __( 'Invalid language code.', 'video-block-for-cloudflare' ), array( 'status' => 400 ) );
 		}
 
+		$not_found = new WP_Error( 'vbfc_not_found', __( 'Captions not available yet.', 'video-block-for-cloudflare' ), array( 'status' => 404 ) );
+
+		// Only languages the library knows about reach the Cloudflare API: this
+		// route is public, and every distinct language would otherwise cost an
+		// authenticated API request.
+		$id = Attachment::find_by_uid( $uid );
+		if ( ! $id || ! self::has_ready_caption( $id, $lang ) ) {
+			return $not_found;
+		}
+
 		$key = self::vtt_cache_key( $uid, $lang );
 		$vtt = get_transient( $key );
+		if ( '' === $vtt ) {
+			// Recent failure, cached briefly.
+			return $not_found;
+		}
 		if ( false === $vtt ) {
 			if ( ! Status::has_credentials() ) {
 				return new WP_Error( 'vbfc_not_configured', __( 'Cloudflare Stream is not configured.', 'video-block-for-cloudflare' ), array( 'status' => 503 ) );
 			}
+			$wait = self::rate_limit();
+			if ( $wait > 0 ) {
+				$response = new WP_REST_Response(
+					array(
+						'code'    => 'vbfc_rate_limited',
+						'message' => __( 'Too many requests. Please try again shortly.', 'video-block-for-cloudflare' ),
+						'data'    => array( 'status' => 429 ),
+					),
+					429
+				);
+				$response->header( 'Retry-After', (string) $wait );
+				return $response;
+			}
 			try {
 				$vtt = Plugin::instance()->client()->get_caption_vtt( $uid, $lang );
 			} catch ( Api_Exception $e ) {
+				set_transient( $key, '', 5 * MINUTE_IN_SECONDS );
 				return $e->to_wp_error();
 			}
 			$vtt = self::normalize_text( (string) $vtt );
 			if ( ! self::is_valid_vtt( $vtt ) ) {
-				return new WP_Error( 'vbfc_not_found', __( 'Captions not available yet.', 'video-block-for-cloudflare' ), array( 'status' => 404 ) );
+				set_transient( $key, '', 5 * MINUTE_IN_SECONDS );
+				return $not_found;
 			}
 			set_transient( $key, $vtt, 12 * HOUR_IN_SECONDS );
 		}
 
 		return $this->raw_response( (string) $vtt, Access_Control::is_uid_private( $uid ) );
+	}
+
+	/**
+	 * Whether the attachment's cached captions list has a ready track for a language.
+	 *
+	 * @param int    $id   Attachment id.
+	 * @param string $lang Language.
+	 * @return bool
+	 */
+	private static function has_ready_caption( int $id, string $lang ): bool {
+		$captions = get_post_meta( $id, '_vbfc_captions', true );
+		foreach ( is_array( $captions ) ? $captions : array() as $caption ) {
+			if ( ! is_array( $caption ) || ! isset( $caption['language'] ) || 0 !== strcasecmp( (string) $caption['language'], $lang ) ) {
+				continue;
+			}
+			$status = isset( $caption['status'] ) ? (string) $caption['status'] : 'ready';
+			return '' === $status || 'ready' === $status;
+		}
+		return false;
+	}
+
+	/**
+	 * Per-IP limit for requests that reach the Cloudflare API (cache misses).
+	 *
+	 * @return int Seconds to wait (0 = allowed).
+	 */
+	private static function rate_limit(): int {
+		if ( current_user_can( 'upload_files' ) ) {
+			return 0;
+		}
+		/**
+		 * Filters the number of uncached caption requests allowed per IP per minute.
+		 *
+		 * @param int $limit Default 30.
+		 */
+		$limit = (int) apply_filters( 'vbfc_caption_rate_limit', 30 );
+		if ( $limit <= 0 ) {
+			return 0;
+		}
+		$ip = isset( $_SERVER['REMOTE_ADDR'] ) ? sanitize_text_field( wp_unslash( $_SERVER['REMOTE_ADDR'] ) ) : '';
+		/** This filter is documented in includes/rest/class-token-controller.php */
+		$ip = (string) apply_filters( 'vbfc_client_ip', $ip );
+
+		$key   = 'vbfc_rlc_' . md5( $ip );
+		$now   = time();
+		$entry = get_transient( $key );
+		if ( ! is_array( $entry ) || ! isset( $entry['start'], $entry['count'] ) || ( $now - (int) $entry['start'] ) >= MINUTE_IN_SECONDS ) {
+			$entry = array(
+				'start' => $now,
+				'count' => 0,
+			);
+		}
+		if ( (int) $entry['count'] >= $limit ) {
+			return max( 1, MINUTE_IN_SECONDS - ( $now - (int) $entry['start'] ) );
+		}
+		++$entry['count'];
+		set_transient( $key, $entry, MINUTE_IN_SECONDS );
+		return 0;
 	}
 
 	/**

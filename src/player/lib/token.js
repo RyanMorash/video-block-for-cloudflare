@@ -78,7 +78,7 @@ export class TokenError extends Error {
  * @param {string}      uid      Stream UID.
  * @param {number}      [postId] Post embedding the video.
  * @param {AbortSignal} [signal] Abort signal.
- * @return {Promise<{token: string, expires: number, hls: string, poster: string, thumbnail: string}>} Token payload.
+ * @return {Promise<{token: string, expires: number, hls: string, poster: string, thumbnail: string, download: (string|null)}>} Token payload.
  */
 export async function fetchPlaybackToken( uid, postId = 0, signal ) {
 	const headers = {

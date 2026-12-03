@@ -163,7 +163,7 @@ final class Admin_Page {
 			$asset['version'],
 			true
 		);
-		wp_set_script_translations( self::SCRIPT_HANDLE, 'video-block-for-cloudflare', VBFC_PLUGIN_DIR . 'languages' );
+		wp_set_script_translations( self::SCRIPT_HANDLE, 'video-block-for-cloudflare' );
 		wp_add_inline_script(
 			self::SCRIPT_HANDLE,
 			'window.vbfcAdmin = ' . wp_json_encode( self::admin_state(), JSON_UNESCAPED_SLASHES ) . ';',

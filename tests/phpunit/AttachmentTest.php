@@ -192,6 +192,44 @@ class AttachmentTest extends VBFC_TestCase {
 		$this->assertSame( CF_Mock::UID_READY, $data['vbfc']['uid'] );
 	}
 
+	public function test_rest_field_is_limited_for_visitors() {
+		$private = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'privacy' => Privacy::PRIVATE ) );
+		update_post_meta( $private, '_vbfc_original_uid', CF_Mock::UID_CLIP );
+		$public = $this->create_stream_attachment( CF_Mock::UID_PROCESSING, array( 'privacy' => Privacy::PUBLIC ), CF_Mock::video( CF_Mock::UID_PROCESSING, 'processing' ) );
+
+		$response = $this->rest( 'GET', '/wp/v2/media/' . $private );
+		$this->assertStatus( 200, $response );
+		$data = $response->get_data()['vbfc'];
+		$this->assertSame( '', $data['uid'], 'Private uids are not published' );
+		$this->assertTrue( $data['is_private'] );
+		foreach ( array( 'original_uid', 'download_url', 'allowed_origins', 'captions', 'description', 'error', 'author' ) as $key ) {
+			$this->assertArrayNotHasKey( $key, $data );
+		}
+
+		$data = $this->rest( 'GET', '/wp/v2/media/' . $public )->get_data()['vbfc'];
+		$this->assertSame( CF_Mock::UID_PROCESSING, $data['uid'] );
+
+		// The Stream filters are ignored for visitors (no enumeration of private videos).
+		$ids = wp_list_pluck(
+			$this->rest(
+				'GET',
+				'/wp/v2/media',
+				array(
+					'vbfc_only'    => 1,
+					'vbfc_privacy' => Privacy::PRIVATE,
+				)
+			)->get_data(),
+			'id'
+		);
+		$this->assertContains( $public, array_map( 'intval', $ids ) );
+	}
+
+	public function test_edit_link_points_to_plugin_screen() {
+		$id = $this->create_stream_attachment();
+		$this->login();
+		$this->assertStringContainsString( 'page=vbfc#/video/' . $id, (string) get_edit_post_link( $id, 'raw' ) );
+	}
+
 	public function test_rest_query_filters() {
 		$this->login();
 		$ready      = $this->create_stream_attachment( CF_Mock::UID_READY );

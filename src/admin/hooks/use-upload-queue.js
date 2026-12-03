@@ -15,7 +15,7 @@ import { useSyncExternalStore } from '@wordpress/element';
  * Internal dependencies
  */
 import { uploadVideo } from '../../shared/upload';
-import { updateVideo } from '../../shared/api';
+import { updateVideo, deleteVideo } from '../../shared/api';
 import { validateVideoFile } from '../utils';
 
 const MAX_CONCURRENT = 1;
@@ -247,11 +247,18 @@ export async function cancelUpload( key ) {
 export function retryUpload( key ) {
 	const job = getJob( key );
 	if ( job && job.status === 'error' ) {
+		// The failed attempt never completed: drop its pending attachment so
+		// the retry doesn't leave an orphan behind.
+		if ( job.attachmentId ) {
+			deleteVideo( job.attachmentId ).catch( () => {} );
+		}
 		update( key, {
 			status: 'pending',
 			progress: 0,
 			bytesUploaded: 0,
 			error: '',
+			uid: '',
+			attachmentId: 0,
 		} );
 		processQueue();
 	}

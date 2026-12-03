@@ -126,8 +126,14 @@ class EmbedsTest extends VBFC_TestCase {
 	}
 
 	public function test_preconnect_resource_hint() {
+		$host = 'customer-' . CF_Mock::CUSTOMER_CODE . '.cloudflarestream.com';
+		wp_dequeue_script( 'vbfc-player' );
+		wp_scripts()->done = array_values( array_diff( (array) wp_scripts()->done, array( 'vbfc-player' ) ) );
+		$this->assertStringNotContainsString( $host, wp_json_encode( apply_filters( 'wp_resource_hints', array(), 'preconnect' ) ), 'No connection to Cloudflare on pages without a video' );
+
+		\VideoBlockForCloudflare\Player_Renderer::enqueue();
 		$hints = apply_filters( 'wp_resource_hints', array(), 'preconnect' );
-		$flat  = wp_json_encode( $hints );
-		$this->assertStringContainsString( 'customer-' . CF_Mock::CUSTOMER_CODE . '.cloudflarestream.com', $flat );
+		wp_dequeue_script( 'vbfc-player' );
+		$this->assertStringContainsString( $host, wp_json_encode( $hints ) );
 	}
 }

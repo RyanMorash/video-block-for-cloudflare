@@ -435,10 +435,23 @@ final class Player_Renderer {
 			$duration = max( 0.0, (float) get_post_meta( $id, '_vbfc_duration', true ) );
 		}
 
+		// Processing state, so the player can explain instead of failing to load.
+		$status = '';
+		$ready  = true;
+		if ( $id && '' !== $uid ) {
+			$status = (string) get_post_meta( $id, '_vbfc_status', true );
+			$ready  = 'ready' === $status || Utils::bool_attr( get_post_meta( $id, '_vbfc_ready', true ) );
+			if ( '' === $status ) {
+				$ready = true; // Unknown (e.g. legacy data): try to play.
+			}
+		}
+
 		$config = array(
 			'uid'            => $uid,
 			'postId'         => $post,
 			'attachmentId'   => $id,
+			'status'         => $status,
+			'ready'          => $ready,
 			'needsToken'     => $is_private,
 			'sources'        => $sources,
 			'poster'         => self::resolve_poster( $a, $is_private ),
@@ -462,10 +475,18 @@ final class Player_Renderer {
 			'previewOnHover' => $preview,
 			'rating'         => '' !== $rating ? $rating : 'G',
 			'i18n'           => array(
-				'privateError' => __( 'This video is private. You do not have permission to watch it.', 'video-block-for-cloudflare' ),
-				'loadError'    => __( 'This video could not be loaded.', 'video-block-for-cloudflare' ),
+				'privateError'    => __( 'This video is private. You do not have permission to watch it.', 'video-block-for-cloudflare' ),
+				'loadError'       => __( 'This video could not be loaded.', 'video-block-for-cloudflare' ),
+				'processingError' => __( 'This video is still being processed. Please try again in a few minutes.', 'video-block-for-cloudflare' ),
+				'videoError'      => __( 'This video is not available.', 'video-block-for-cloudflare' ),
 			),
 		);
+
+		// A trusted template (not post content) rendered a private video for this
+		// page: let the token endpoint authorise it for visitors of the page.
+		if ( $is_private && '' !== $uid && class_exists( Access_Control::class ) && Access_Control::is_trusted_render_context() ) {
+			Access_Control::record_rendered_uids( (int) $post, $uid );
+		}
 
 		/**
 		 * Filters the player configuration printed into data-vbfc-player.

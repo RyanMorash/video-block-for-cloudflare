@@ -216,8 +216,10 @@ export function videoToAttributes( video ) {
 	if ( typeof video.display_embed === 'boolean' ) {
 		attributes.displayEmbed = video.display_embed;
 	}
-	if ( typeof video.rating === 'string' && video.rating ) {
-		attributes.rating = video.rating;
+	if ( typeof video.rating === 'string' ) {
+		// An unrated video explicitly clears a rating left over from a
+		// previous video (first-load sync and replace both rely on this key).
+		attributes.rating = video.rating || undefined;
 	}
 	return attributes;
 }
@@ -235,6 +237,7 @@ export const VIDEO_SPECIFIC_ATTRIBUTES = {
 	duration: undefined,
 	videoRatio: undefined,
 	isPrivate: undefined,
+	rating: undefined,
 	poster: undefined,
 	posterData: {},
 	tracks: [],

@@ -11,6 +11,7 @@
 namespace VideoBlockForCloudflare\Rest;
 
 use VideoBlockForCloudflare\Api\Api_Exception;
+use VideoBlockForCloudflare\Attachment_Sync;
 use VideoBlockForCloudflare\Options;
 use VideoBlockForCloudflare\Plugin;
 use VideoBlockForCloudflare\Status;
@@ -239,6 +240,8 @@ class Settings_Controller extends \WP_REST_Controller {
 				'is_configured'               => Status::is_configured(),
 				'customer_host'               => Utils::customer_host(),
 				'captions_language_effective' => Options::get_captions_language(),
+				// Progress of pushing a site-wide privacy change to existing videos.
+				'privacy_reconcile'           => Attachment_Sync::privacy_reconcile_state(),
 			)
 		);
 	}

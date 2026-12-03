@@ -165,8 +165,10 @@ final class Token_Controller {
 		}
 
 		$id = Attachment::find_by_uid( $uid );
-		if ( ! $id && ! current_user_can( 'upload_files' ) ) {
-			// Only videos known to this site may be played through it.
+		if ( ! $id && ! current_user_can( 'manage_options' ) ) {
+			// Only videos in this site's library may be played through it. The
+			// Cloudflare account can be shared with other sites; only site
+			// administrators may preview videos that were never imported here.
 			return new WP_Error( 'vbfc_not_found', __( 'Video not found.', 'video-block-for-cloudflare' ), array( 'status' => 404 ) );
 		}
 

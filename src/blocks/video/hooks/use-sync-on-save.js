@@ -141,7 +141,18 @@ export default function useSyncOnSave( {
 			return;
 		}
 		const next = attributesToPayload( current );
+		// A video-frame poster that has been removed (or replaced by a library
+		// image) must reset Stream's default thumbnail, which otherwise keeps
+		// showing the previously chosen frame.
+		if (
+			! ( 'thumbnail_time' in next ) &&
+			Number( baseline.current.thumbnail_time ) > 0
+		) {
+			next.thumbnail_time = 0;
+		}
 		const diff = {};
+		// `thumbnail_time` is the only key that can be missing from `next`
+		// while present in the baseline; it is made explicit above.
 		Object.keys( next ).forEach( ( key ) => {
 			if ( next[ key ] !== baseline.current[ key ] ) {
 				diff[ key ] = next[ key ];

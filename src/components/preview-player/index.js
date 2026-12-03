@@ -69,6 +69,83 @@ function buildConfig( uid, token, extra ) {
 }
 
 /**
+ * Swap the sources of a live player (e.g. a refreshed playback token) while
+ * keeping the playback position and state.
+ *
+ * @param {Object} player  video.js player.
+ * @param {Array}  sources New sources.
+ */
+function swapSources( player, sources ) {
+	const resumeAt = Number( player.currentTime() ) || 0;
+	const wasPlaying = ! player.paused();
+	player.src( sources );
+	if ( resumeAt <= 0 && ! wasPlaying ) {
+		return;
+	}
+	player.one( 'loadedmetadata', () => {
+		if ( player.isDisposed() ) {
+			return;
+		}
+		if ( resumeAt > 0 ) {
+			player.currentTime( resumeAt );
+		}
+		if ( wasPlaying ) {
+			const promise = player.play();
+			if ( promise && typeof promise.catch === 'function' ) {
+				promise.catch( () => {} );
+			}
+		}
+	} );
+}
+
+/**
+ * Apply the parts of the config that can change on a live player (sources,
+ * poster, title) without re-creating it.
+ *
+ * @param {Object} player  video.js player.
+ * @param {Object} live    Current `{ sourcesKey, sources, poster, title, description }`.
+ * @param {Object} applied Values the player currently uses.
+ * @return {Object} The values now applied.
+ */
+function applyLiveConfig( player, live, applied ) {
+	if ( ! player || player.isDisposed?.() ) {
+		return applied;
+	}
+	try {
+		if ( applied?.sourcesKey !== live.sourcesKey ) {
+			swapSources( player, live.sources );
+		}
+		if ( applied?.poster !== live.poster ) {
+			player.poster( live.poster || '' );
+		}
+		if ( applied?.title !== live.title ) {
+			if ( player.vbfc?.config ) {
+				player.vbfc.config.title = live.title;
+			}
+			if ( live.title ) {
+				player.el()?.setAttribute( 'aria-label', live.title );
+			}
+			if (
+				player.titleBar &&
+				typeof player.titleBar.update === 'function'
+			) {
+				player.titleBar.update( {
+					title: live.title,
+					description: live.description,
+				} );
+			}
+		}
+	} catch {
+		// A player being disposed may reject updates; the next mount resyncs.
+	}
+	return {
+		sourcesKey: live.sourcesKey,
+		poster: live.poster,
+		title: live.title,
+	};
+}
+
+/**
  * Hook returning a playback token for private videos.
  *
  * @param {string}  uid       Stream UID.
@@ -168,7 +245,25 @@ export default function PreviewPlayer( {
 
 	onReadyRef.current = onReady;
 
-	const configKey = JSON.stringify( config );
+	// Sources and poster change with every token refresh and the title with
+	// every keystroke: those are applied to the live player. Only the rest of
+	// the config (structural options) re-creates it.
+	const { sources, poster, title, ...structural } = buildConfig(
+		uid,
+		token,
+		config
+	);
+	const structuralKey = JSON.stringify( structural );
+	const sourcesKey = JSON.stringify( sources );
+	const liveRef = useRef( null );
+	liveRef.current = {
+		sourcesKey,
+		sources,
+		poster,
+		title,
+		description: structural.description,
+	};
+	const appliedRef = useRef( null );
 
 	useEffect( () => {
 		const container = containerRef.current;
@@ -183,7 +278,18 @@ export default function PreviewPlayer( {
 		let disposed = false;
 		setStatus( 'loading' );
 
-		const playerConfig = buildConfig( uid, token, JSON.parse( configKey ) );
+		const live = liveRef.current;
+		const playerConfig = {
+			...JSON.parse( structuralKey ),
+			sources: live.sources,
+			poster: live.poster,
+			title: live.title,
+		};
+		appliedRef.current = {
+			sourcesKey: live.sourcesKey,
+			poster: live.poster,
+			title: live.title,
+		};
 
 		Promise.resolve()
 			.then( () => createPlayer( holder, playerConfig, { doc } ) )
@@ -193,6 +299,12 @@ export default function PreviewPlayer( {
 					return;
 				}
 				playerRef.current = player;
+				// Catch up with changes made while the player was being created.
+				appliedRef.current = applyLiveConfig(
+					player,
+					liveRef.current,
+					appliedRef.current
+				);
 				setStatus( 'ready' );
 				if ( player && typeof player.ready === 'function' ) {
 					player.ready( () => onReadyRef.current?.( player ) );
@@ -220,7 +332,20 @@ export default function PreviewPlayer( {
 				holder.parentNode.removeChild( holder );
 			}
 		};
-	}, [ uid, token, waitingForToken, configKey ] );
+		// The token only matters through the sources / poster (live updates)
+		// and `waitingForToken`.
+	}, [ uid, waitingForToken, structuralKey ] );
+
+	// Live updates: refreshed token, new poster or edited title.
+	useEffect( () => {
+		if ( playerRef.current ) {
+			appliedRef.current = applyLiveConfig(
+				playerRef.current,
+				liveRef.current,
+				appliedRef.current
+			);
+		}
+	}, [ sourcesKey, poster, title ] );
 
 	const style = ratio > 0 ? { aspectRatio: `100 / ${ ratio }` } : undefined;
 

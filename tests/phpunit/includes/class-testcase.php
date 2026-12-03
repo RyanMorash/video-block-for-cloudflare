@@ -405,11 +405,18 @@ abstract class VBFC_TestCase extends VBFC_TestCase_Base {
 	/**
 	 * Create a published post with content.
 	 *
+	 * Unless `post_author` is given the post is written by an editor: only
+	 * content from people who can manage media authorises private playback
+	 * (Access_Control).
+	 *
 	 * @param string $content Content.
 	 * @param array  $args    Extra post args.
 	 * @return int
 	 */
 	protected function create_post_with( $content, array $args = array() ) {
+		if ( ! isset( $args['post_author'] ) ) {
+			$args['post_author'] = self::factory()->user->create( array( 'role' => 'editor' ) );
+		}
 		return self::factory()->post->create(
 			array_merge(
 				array(

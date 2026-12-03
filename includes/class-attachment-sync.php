@@ -44,6 +44,56 @@ final class Attachment_Sync {
 	const DAILY_HOOK = 'vbfc_daily';
 
 	/**
+	 * Retry hook for "video became ready" side effects that failed.
+	 *
+	 * @var string
+	 */
+	const RETRY_READY_HOOK = 'vbfc_retry_ready';
+
+	/**
+	 * Background job that pushes the effective privacy of "Site default"
+	 * videos to Stream after the site-wide default changed.
+	 *
+	 * @var string
+	 */
+	const RECONCILE_HOOK = 'vbfc_reconcile_privacy';
+
+	/**
+	 * Option holding the privacy reconcile job state.
+	 *
+	 * @var string
+	 */
+	const RECONCILE_OPTION = 'vbfc_privacy_reconcile';
+
+	/**
+	 * Attachments handled per reconcile batch.
+	 *
+	 * @var int
+	 */
+	const RECONCILE_BATCH = 25;
+
+	/**
+	 * Maximum attempts for on_ready() side effects.
+	 *
+	 * @var int
+	 */
+	const MAX_READY_ATTEMPTS = 5;
+
+	/**
+	 * Stop polling videos that stay in a processing state this long.
+	 *
+	 * @var int
+	 */
+	const PROCESSING_TIMEOUT = 2 * DAY_IN_SECONDS;
+
+	/**
+	 * Stop refreshing captions that stay "in progress" this long.
+	 *
+	 * @var int
+	 */
+	const CAPTIONS_TIMEOUT = DAY_IN_SECONDS;
+
+	/**
 	 * Languages Cloudflare can auto-generate captions for.
 	 *
 	 * @var string[]
@@ -72,6 +122,195 @@ final class Attachment_Sync {
 		add_action( self::DAILY_HOOK, array( $this, 'daily' ) );
 		add_filter( 'heartbeat_received', array( $this, 'heartbeat_received' ), 10, 2 );
 		add_filter( 'heartbeat_settings', array( $this, 'heartbeat_settings' ) );
+		add_action( self::RETRY_READY_HOOK, array( __CLASS__, 'retry_ready' ) );
+
+		// The site-wide default privacy changed: push it to existing videos.
+		add_action( 'update_option_' . Options::OPTION, array( __CLASS__, 'settings_option_updated' ), 10, 2 );
+		add_action( 'add_option_' . Options::OPTION, array( __CLASS__, 'settings_option_added' ), 10, 2 );
+		add_action( 'update_option_blog_public', array( __CLASS__, 'blog_public_updated' ), 10, 2 );
+		add_action( self::RECONCILE_HOOK, array( __CLASS__, 'reconcile_privacy' ) );
+	}
+
+	/**
+	 * Whether stored settings make "Site default" private.
+	 *
+	 * @param mixed $settings Raw settings option.
+	 * @return bool
+	 */
+	private static function settings_private( $settings ): bool {
+		return is_array( $settings ) && ! empty( $settings['private_for_site'] );
+	}
+
+	/**
+	 * `private_for_site` changed.
+	 *
+	 * @param mixed $old_value Previous settings.
+	 * @param mixed $value     New settings.
+	 * @return void
+	 */
+	public static function settings_option_updated( $old_value, $value ): void {
+		if ( self::settings_private( $old_value ) !== self::settings_private( $value ) ) {
+			self::schedule_privacy_reconcile();
+		}
+	}
+
+	/**
+	 * Settings created with `private_for_site` on.
+	 *
+	 * @param string $option Option name.
+	 * @param mixed  $value  Settings.
+	 * @return void
+	 */
+	public static function settings_option_added( $option, $value ): void {
+		unset( $option );
+		if ( self::settings_private( $value ) ) {
+			self::schedule_privacy_reconcile();
+		}
+	}
+
+	/**
+	 * The site became private (blog_public = -1) or public again.
+	 *
+	 * @param mixed $old_value Previous value.
+	 * @param mixed $value     New value.
+	 * @return void
+	 */
+	public static function blog_public_updated( $old_value, $value ): void {
+		if ( ( '-1' === (string) $old_value ) !== ( '-1' === (string) $value ) ) {
+			self::schedule_privacy_reconcile();
+		}
+	}
+
+	/**
+	 * Start (or restart) the privacy reconcile job.
+	 *
+	 * @return void
+	 */
+	public static function schedule_privacy_reconcile(): void {
+		update_option(
+			self::RECONCILE_OPTION,
+			array(
+				'running'  => true,
+				'page'     => 1,
+				'started'  => time(),
+				'finished' => 0,
+				'updated'  => 0,
+				'failed'   => 0,
+			),
+			false
+		);
+		wp_clear_scheduled_hook( self::RECONCILE_HOOK );
+		wp_schedule_single_event( time() + 5, self::RECONCILE_HOOK );
+	}
+
+	/**
+	 * Privacy reconcile job state (for the settings screen).
+	 *
+	 * @return array{running: bool, page: int, started: int, finished: int, updated: int, failed: int}
+	 */
+	public static function privacy_reconcile_state(): array {
+		$state = get_option( self::RECONCILE_OPTION, array() );
+		$state = is_array( $state ) ? $state : array();
+		return array(
+			'running'  => ! empty( $state['running'] ),
+			'page'     => max( 1, (int) ( $state['page'] ?? 1 ) ),
+			'started'  => (int) ( $state['started'] ?? 0 ),
+			'finished' => (int) ( $state['finished'] ?? 0 ),
+			'updated'  => (int) ( $state['updated'] ?? 0 ),
+			'failed'   => (int) ( $state['failed'] ?? 0 ),
+		);
+	}
+
+	/**
+	 * Cron: push requireSignedURLs to one batch of "Site default" videos whose
+	 * Stream setting no longer matches the site-wide default, then reschedule.
+	 *
+	 * @return void
+	 */
+	public static function reconcile_privacy(): void {
+		$state = self::privacy_reconcile_state();
+		if ( ! $state['running'] ) {
+			return;
+		}
+		if ( ! Status::has_credentials() ) {
+			$state['running']  = false;
+			$state['finished'] = time();
+			update_option( self::RECONCILE_OPTION, $state, false );
+			return;
+		}
+
+		$args = Attachment::apply_query_filters(
+			array(
+				'post_type'        => 'attachment',
+				'post_status'      => 'any',
+				'posts_per_page'   => self::RECONCILE_BATCH,
+				'paged'            => $state['page'],
+				'fields'           => 'ids',
+				'no_found_rows'    => true,
+				'suppress_filters' => true,
+				'orderby'          => 'ID',
+				'order'            => 'ASC',
+			),
+			array(
+				'vbfc_only'    => 1,
+				'vbfc_privacy' => Privacy::SITE_DEFAULT,
+			)
+		);
+		$ids  = array_map( 'intval', get_posts( $args ) );
+
+		foreach ( $ids as $id ) {
+			$result = self::reconcile_privacy_for( $id );
+			if ( is_wp_error( $result ) ) {
+				$data  = (array) $result->get_error_data();
+				$retry = (int) ( $data['retry_after'] ?? 0 );
+				if ( 429 === (int) ( $data['status'] ?? 0 ) || $retry > 0 ) {
+					// Rate limited: retry this page later.
+					update_option( self::RECONCILE_OPTION, $state, false );
+					wp_schedule_single_event( time() + max( 60, $retry ), self::RECONCILE_HOOK );
+					return;
+				}
+				++$state['failed'];
+			} elseif ( true === $result ) {
+				++$state['updated'];
+			}
+		}
+
+		if ( count( $ids ) >= self::RECONCILE_BATCH ) {
+			++$state['page'];
+			update_option( self::RECONCILE_OPTION, $state, false );
+			wp_schedule_single_event( time() + 10, self::RECONCILE_HOOK );
+			return;
+		}
+
+		$state['running']  = false;
+		$state['finished'] = time();
+		update_option( self::RECONCILE_OPTION, $state, false );
+	}
+
+	/**
+	 * Push the effective privacy of one attachment to Stream when it differs.
+	 *
+	 * @param int $id Attachment id.
+	 * @return bool|\WP_Error True when Stream was updated, false when nothing to do.
+	 */
+	public static function reconcile_privacy_for( int $id ) {
+		$uid = Attachment::get_uid( $id );
+		if ( '' === $uid ) {
+			return false;
+		}
+		$desired = Attachment::is_private( $id );
+		$current = (bool) get_post_meta( $id, '_vbfc_require_signed', true );
+		if ( $desired === $current ) {
+			return false;
+		}
+		try {
+			Plugin::instance()->client()->update_video( $uid, array( 'requireSignedURLs' => $desired ) );
+		} catch ( Api_Exception $e ) {
+			self::log( sprintf( 'Privacy sync failed for %s: %s', $uid, $e->getMessage() ) );
+			return $e->to_wp_error();
+		}
+		update_post_meta( $id, '_vbfc_require_signed', $desired );
+		return true;
 	}
 
 	/**
@@ -224,7 +463,7 @@ final class Attachment_Sync {
 		if ( Status::has_credentials() ) {
 			Status::verify_connection();
 		}
-		if ( self::processing_ids( 1 ) ) {
+		if ( self::processing_ids( 1 ) || self::captions_pending_ids( 1 ) ) {
 			self::schedule_poll();
 		}
 	}
@@ -287,12 +526,82 @@ final class Attachment_Sync {
 	}
 
 	/**
-	 * Ids of attachments still processing on Stream.
+	 * Ids of attachments still processing on Stream, least recently synced
+	 * first so every attachment gets a turn.
 	 *
 	 * @param int $limit Max ids.
 	 * @return int[]
 	 */
 	public static function processing_ids( int $limit = 25 ): array {
+		$base = array(
+			'post_type'        => 'attachment',
+			'post_status'      => 'any',
+			'fields'           => 'ids',
+			'no_found_rows'    => true,
+			'suppress_filters' => true,
+		);
+
+		$status = array(
+			'key'     => '_vbfc_status',
+			'value'   => Attachment::PROCESSING_STATES,
+			'compare' => 'IN',
+		);
+
+		// Never synced yet.
+		$ids = get_posts(
+			array_merge(
+				$base,
+				array(
+					'posts_per_page' => $limit,
+					'orderby'        => 'ID',
+					'order'          => 'ASC',
+					'meta_query'     => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+						'relation' => 'AND',
+						$status,
+						array(
+							'key'     => '_vbfc_synced_at',
+							'compare' => 'NOT EXISTS',
+						),
+					),
+				)
+			)
+		);
+
+		if ( count( $ids ) < $limit ) {
+			$more = get_posts(
+				array_merge(
+					$base,
+					array(
+						'posts_per_page' => $limit - count( $ids ),
+						'meta_query'     => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
+							'relation'  => 'AND',
+							$status,
+							'synced_at' => array(
+								'key'     => '_vbfc_synced_at',
+								'compare' => 'EXISTS',
+								'type'    => 'NUMERIC',
+							),
+						),
+						'orderby'        => array(
+							'synced_at' => 'ASC',
+							'ID'        => 'ASC',
+						),
+					)
+				)
+			);
+			$ids  = array_merge( $ids, $more );
+		}
+
+		return array_values( array_unique( array_map( 'intval', $ids ) ) );
+	}
+
+	/**
+	 * Ids of attachments whose cached captions are still being generated.
+	 *
+	 * @param int $limit Max ids.
+	 * @return int[]
+	 */
+	public static function captions_pending_ids( int $limit = 10 ): array {
 		$ids = get_posts(
 			array(
 				'post_type'        => 'attachment',
@@ -301,22 +610,19 @@ final class Attachment_Sync {
 				'fields'           => 'ids',
 				'no_found_rows'    => true,
 				'suppress_filters' => true,
-				'orderby'          => 'modified',
+				'orderby'          => 'ID',
 				'order'            => 'ASC',
-				'meta_query'       => array( // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query
-					array(
-						'key'     => '_vbfc_status',
-						'value'   => Attachment::PROCESSING_STATES,
-						'compare' => 'IN',
-					),
-				),
+				'meta_key'         => '_vbfc_captions_pending', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				'meta_compare'     => 'EXISTS',
 			)
 		);
 		return array_map( 'intval', $ids );
 	}
 
 	/**
-	 * Cron: sync up to 25 processing attachments, reschedule while any remain.
+	 * Cron: sync up to 25 processing attachments (and refresh captions that
+	 * are still being generated); reschedule while work remains, backing off
+	 * when Cloudflare keeps failing.
 	 *
 	 * @return void
 	 */
@@ -325,34 +631,109 @@ final class Attachment_Sync {
 			return;
 		}
 
-		$ids        = self::processing_ids( 25 );
-		$reschedule = false;
+		$ids         = self::processing_ids( 25 );
+		$reschedule  = false;
+		$successes   = 0;
+		$retry_after = 0;
+		$now         = time();
+
 		foreach ( $ids as $id ) {
-			// Touch the post's modified time ordering via synced_at so all get a turn.
+			$uid    = Attachment::get_uid( $id );
 			$result = Attachment::sync( $id );
 			if ( is_wp_error( $result ) ) {
+				// Move it to the back of the queue so others get a turn.
+				update_post_meta( $id, '_vbfc_synced_at', $now );
+				$data        = (array) $result->get_error_data();
+				$retry_after = max( $retry_after, (int) ( $data['retry_after'] ?? 0 ) );
+				if ( Attachment::is_processing( $id ) ) {
+					$reschedule = true;
+				}
 				continue;
 			}
-			if ( Attachment::is_processing( $id ) ) {
+			++$successes;
+
+			if ( ! Attachment::is_processing( $id ) ) {
+				delete_post_meta( $id, '_vbfc_processing_since' );
+				continue;
+			}
+
+			// How long this uid has been processing (a trim switches the uid).
+			$since = get_post_meta( $id, '_vbfc_processing_since', true );
+			if ( ! is_array( $since ) || ( $since['uid'] ?? '' ) !== $uid ) {
+				$since = array(
+					'uid'  => $uid,
+					'time' => $now,
+				);
+				update_post_meta( $id, '_vbfc_processing_since', $since );
+			}
+			$age = $now - (int) $since['time'];
+			if ( 'pendingupload' === (string) get_post_meta( $id, '_vbfc_status', true ) ) {
+				// Uploads that never started may predate the first poll.
+				$age = max( $age, $now - (int) get_post_time( 'U', true, $id ) );
+			}
+
+			if ( $age > self::PROCESSING_TIMEOUT ) {
 				$status = (string) get_post_meta( $id, '_vbfc_status', true );
-				$age    = time() - (int) get_post_time( 'U', true, $id );
-				// Abandoned uploads expire on Stream; stop polling them after two days.
-				if ( 'pendingupload' === $status && $age > 2 * DAY_IN_SECONDS ) {
-					update_post_meta( $id, '_vbfc_status', 'error' );
-					update_post_meta( $id, '_vbfc_error', 'ERR_UPLOAD_EXPIRED' );
-					continue;
-				}
+				update_post_meta( $id, '_vbfc_status', 'error' );
+				update_post_meta( $id, '_vbfc_error', 'pendingupload' === $status ? 'ERR_UPLOAD_EXPIRED' : 'ERR_TIMEOUT' );
+				delete_post_meta( $id, '_vbfc_processing_since' );
+				continue;
+			}
+			$reschedule = true;
+		}
+
+		// Captions still being generated on Stream.
+		foreach ( self::captions_pending_ids( 10 ) as $id ) {
+			$started = (int) get_post_meta( $id, '_vbfc_captions_pending', true );
+			if ( $started && ( $now - $started ) > self::CAPTIONS_TIMEOUT ) {
+				delete_post_meta( $id, '_vbfc_captions_pending' );
+				continue;
+			}
+			try {
+				self::refresh_captions( $id );
+				++$successes;
+			} catch ( Api_Exception $e ) {
+				$retry_after = max( $retry_after, $e->get_retry_after() );
+			}
+			if ( metadata_exists( 'post', $id, '_vbfc_captions_pending' ) ) {
 				$reschedule = true;
 			}
 		}
 
-		if ( $reschedule || count( $ids ) >= 25 ) {
-			self::schedule_poll( 60 );
+		if ( ! $reschedule ) {
+			return;
 		}
+
+		if ( $successes > 0 && 0 === $retry_after ) {
+			delete_option( 'vbfc_poll_backoff' );
+			self::schedule_poll( 60 );
+			return;
+		}
+
+		// Nothing succeeded (rate limit, outage, revoked token): back off.
+		$backoff = (int) get_option( 'vbfc_poll_backoff', 60 );
+		$backoff = min( HOUR_IN_SECONDS, max( 120, $backoff * 2 ) );
+		update_option( 'vbfc_poll_backoff', $backoff, false );
+		self::schedule_poll( max( $backoff, $retry_after ) );
 	}
 
 	/**
-	 * Side effects when a video first becomes ready.
+	 * Whether an API failure is worth retrying later.
+	 *
+	 * @param Api_Exception $e Exception.
+	 * @return bool
+	 */
+	private static function is_retryable( Api_Exception $e ): bool {
+		$status = $e->get_status();
+		return 0 === $status || 429 === $status || $status >= 500 || $e->get_retry_after() > 0;
+	}
+
+	/**
+	 * Side effects when a video becomes ready: auto captions, captions cache,
+	 * MP4 downloads, privacy reconciliation, chapters.
+	 *
+	 * Runs once per uid; steps that fail with a temporary error (rate limit,
+	 * outage) are retried later, up to MAX_READY_ATTEMPTS times.
 	 *
 	 * @param int $id Attachment id.
 	 * @return void
@@ -366,7 +747,27 @@ final class Attachment_Sync {
 		if ( get_post_meta( $id, '_vbfc_ready_uid', true ) === $uid ) {
 			return;
 		}
-		update_post_meta( $id, '_vbfc_ready_uid', $uid );
+
+		// Webhook and polling can race; let one of them do the work.
+		$lock = 'vbfc_ready_lock_' . $id;
+		if ( get_transient( $lock ) ) {
+			return;
+		}
+		set_transient( $lock, $uid, 2 * MINUTE_IN_SECONDS );
+
+		$attempts = get_post_meta( $id, '_vbfc_ready_attempts', true );
+		$attempts = is_array( $attempts ) && ( $attempts['uid'] ?? '' ) === $uid ? (int) ( $attempts['count'] ?? 0 ) : 0;
+		$first    = 0 === $attempts;
+
+		$failed      = false;
+		$retry_after = 0;
+		$fail        = static function ( Api_Exception $e, string $what ) use ( $uid, &$failed, &$retry_after ) {
+			self::log( sprintf( '%s failed for %s: %s', $what, $uid, $e->getMessage() ) );
+			if ( self::is_retryable( $e ) ) {
+				$failed      = true;
+				$retry_after = max( $retry_after, $e->get_retry_after() );
+			}
+		};
 
 		if ( Status::has_credentials() ) {
 			$client = Plugin::instance()->client();
@@ -386,12 +787,19 @@ final class Attachment_Sync {
 					if ( ! $has_lang ) {
 						try {
 							$client->generate_caption( $uid, $lang );
-							self::refresh_captions( $id );
 						} catch ( Api_Exception $e ) {
-							self::log( sprintf( 'Caption generation failed for %s: %s', $uid, $e->getMessage() ) );
+							$fail( $e, 'Caption generation' );
 						}
 					}
 				}
+			}
+
+			// Cache the caption list (imported videos, captions added on Cloudflare,
+			// generation just requested); pending ones are refreshed by the poll.
+			try {
+				self::refresh_captions( $id );
+			} catch ( Api_Exception $e ) {
+				$fail( $e, 'Caption refresh' );
 			}
 
 			// Downloads.
@@ -400,7 +808,7 @@ final class Attachment_Sync {
 					$downloads = $client->create_downloads( $uid );
 					update_post_meta( $id, '_vbfc_download_url', self::download_url_from( $downloads, $uid ) );
 				} catch ( Api_Exception $e ) {
-					self::log( sprintf( 'Enabling downloads failed for %s: %s', $uid, $e->getMessage() ) );
+					$fail( $e, 'Enabling downloads' );
 				}
 			}
 
@@ -412,9 +820,31 @@ final class Attachment_Sync {
 					$client->update_video( $uid, array( 'requireSignedURLs' => $desired ) );
 					update_post_meta( $id, '_vbfc_require_signed', $desired );
 				} catch ( Api_Exception $e ) {
-					self::log( sprintf( 'Privacy sync failed for %s: %s', $uid, $e->getMessage() ) );
+					$fail( $e, 'Privacy sync' );
 				}
 			}
+		}
+
+		if ( $failed && $attempts + 1 < self::MAX_READY_ATTEMPTS ) {
+			update_post_meta(
+				$id,
+				'_vbfc_ready_attempts',
+				array(
+					'uid'   => $uid,
+					'count' => $attempts + 1,
+				)
+			);
+			$delay = max( $retry_after, (int) ( 2 ** $attempts ) * 5 * MINUTE_IN_SECONDS );
+			wp_schedule_single_event( time() + $delay, self::RETRY_READY_HOOK, array( $id ) );
+		} else {
+			update_post_meta( $id, '_vbfc_ready_uid', $uid );
+			delete_post_meta( $id, '_vbfc_ready_attempts' );
+		}
+
+		delete_transient( $lock );
+
+		if ( ! $first ) {
+			return;
 		}
 
 		// Chapters now that the duration is known.
@@ -432,10 +862,25 @@ final class Attachment_Sync {
 	}
 
 	/**
+	 * Cron: retry the side effects of a ready video that failed earlier.
+	 *
+	 * @param int $id Attachment id.
+	 * @return void
+	 */
+	public static function retry_ready( $id ): void {
+		$id = (int) $id;
+		if ( '' === Attachment::get_uid( $id ) || 'ready' !== (string) get_post_meta( $id, '_vbfc_status', true ) ) {
+			return;
+		}
+		self::on_ready( $id );
+	}
+
+	/**
 	 * Refresh the cached captions list from Stream.
 	 *
 	 * @param int $id Attachment id.
 	 * @return array Normalised captions.
+	 * @throws Api_Exception On API failure.
 	 */
 	public static function refresh_captions( int $id ): array {
 		$uid = Attachment::get_uid( $id );
@@ -445,6 +890,23 @@ final class Attachment_Sync {
 		$list     = Plugin::instance()->client()->list_captions( $uid );
 		$captions = self::normalize_captions( is_array( $list ) ? $list : array() );
 		update_post_meta( $id, '_vbfc_captions', $captions );
+
+		$pending = false;
+		foreach ( $captions as $caption ) {
+			if ( ! in_array( $caption['status'], array( '', 'ready', 'error' ), true ) ) {
+				$pending = true;
+				break;
+			}
+		}
+		if ( $pending ) {
+			if ( ! metadata_exists( 'post', $id, '_vbfc_captions_pending' ) ) {
+				update_post_meta( $id, '_vbfc_captions_pending', time() );
+			}
+			self::schedule_poll( 60 );
+		} else {
+			delete_post_meta( $id, '_vbfc_captions_pending' );
+		}
+
 		return $captions;
 	}
 

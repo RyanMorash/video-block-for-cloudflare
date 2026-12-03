@@ -118,6 +118,58 @@ class PlayerRendererTest extends VBFC_TestCase {
 		$this->assertArrayHasKey( 'privateError', $config['i18n'] );
 	}
 
+	public function test_player_config_reports_processing_state() {
+		$id     = $this->create_stream_attachment( self::UID, array(), CF_Mock::video( self::UID, 'processing' ) );
+		$config = Player_Renderer::player_config(
+			array(
+				'uid' => self::UID,
+				'id'  => $id,
+			)
+		);
+		$this->assertFalse( $config['ready'] );
+		$this->assertSame( 'inprogress', $config['status'] );
+		$this->assertArrayHasKey( 'processingError', $config['i18n'] );
+
+		update_post_meta( $id, '_vbfc_status', 'ready' );
+		update_post_meta( $id, '_vbfc_ready', true );
+		$this->assertTrue(
+			Player_Renderer::player_config(
+				array(
+					'uid' => self::UID,
+					'id'  => $id,
+				)
+			)['ready']
+		);
+	}
+
+	public function test_template_render_records_playback_grant() {
+		$id   = $this->create_stream_attachment( self::UID, array( 'privacy' => Privacy::PRIVATE ) );
+		$post = $this->create_post_with( 'Footer video lives in a template part' );
+
+		// Post content never records grants.
+		Player_Renderer::player_config(
+			array(
+				'uid'    => self::UID,
+				'id'     => $id,
+				'postId' => $post,
+			)
+		);
+		$this->assertEmpty( get_post_meta( $post, \VideoBlockForCloudflare\Access_Control::RENDER_META, true ) );
+
+		$GLOBALS['_wp_current_template_content'] = '<!-- wp:template-part {"slug":"footer"} /-->';
+		Player_Renderer::player_config(
+			array(
+				'uid'    => self::UID,
+				'id'     => $id,
+				'postId' => $post,
+			)
+		);
+		unset( $GLOBALS['_wp_current_template_content'] );
+
+		$this->assertArrayHasKey( self::UID, (array) get_post_meta( $post, \VideoBlockForCloudflare\Access_Control::RENDER_META, true ) );
+		$this->assertTrue( \VideoBlockForCloudflare\Access_Control::can_view_uid( self::UID, $post ) );
+	}
+
 	public function test_player_config_matches_markup() {
 		$args   = array(
 			'uid'      => self::UID,

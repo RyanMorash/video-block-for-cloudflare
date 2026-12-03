@@ -221,6 +221,9 @@ class CF_Mock {
 	 */
 	public static function fixture( $name, array $replace = array() ) {
 		$raw = self::fixture_raw( $name );
+		// Fixture videos were uploaded from this site: point `meta.wp_site` at
+		// the real home URL (it is not example.org under every harness).
+		$raw = str_replace( '"wp_site": "http://example.org"', '"wp_site": ' . wp_json_encode( untrailingslashit( home_url() ), JSON_UNESCAPED_SLASHES ), $raw );
 		if ( $replace ) {
 			$raw = strtr( $raw, $replace );
 		}

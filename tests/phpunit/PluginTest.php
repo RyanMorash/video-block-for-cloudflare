@@ -33,9 +33,12 @@ class PluginTest extends VBFC_TestCase {
 			require_once ABSPATH . 'wp-admin/includes/plugin.php';
 		}
 		$data = get_plugin_data( VBFC_PLUGIN_FILE, false, false );
-		$this->assertSame( 'Video Block for Cloudflare Stream', $data['Name'] );
+		// The name slugifies to the text domain (WordPress.org derives the slug from it).
+		$this->assertSame( 'Video Block for Cloudflare', $data['Name'] );
+		$this->assertSame( 'video-block-for-cloudflare', sanitize_title( $data['Name'] ) );
 		$this->assertSame( 'video-block-for-cloudflare', $data['TextDomain'] );
-		$this->assertSame( '6.6', $data['RequiresWP'] );
+		$this->assertSame( '', $data['DomainPath'], 'Translations come from WordPress.org language packs' );
+		$this->assertSame( '6.7', $data['RequiresWP'] );
 		$this->assertSame( '7.4', $data['RequiresPHP'] );
 		$this->assertSame( VBFC_VERSION, $data['Version'] );
 	}

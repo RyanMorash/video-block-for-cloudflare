@@ -17,6 +17,7 @@ import './style.scss';
 import { createPlayer, disposePlayer, playPlayer } from './create-player';
 import { readElementConfig } from './lib/config';
 import { renderFacadeError } from './lib/facade';
+import { documentLanguage, loadPlayerLanguage } from './lib/language';
 import { initPlaylist } from './lib/playlist';
 import { t } from './lib/settings';
 
@@ -158,6 +159,23 @@ function upgrade( facade, { play = false } = {} ) {
 		return entry.player;
 	}
 	if ( facade.dataset.vbfcState === 'error' ) {
+		return null;
+	}
+
+	// Don't start video.js for a video Cloudflare can't stream yet (or ever).
+	const { status, ready } = entry.config;
+	if ( status === 'error' || ready === false ) {
+		if ( observer ) {
+			observer.unobserve( facade );
+		}
+		facade.dataset.vbfcState = 'error';
+		renderFacadeError(
+			facade,
+			t(
+				status === 'error' ? 'videoError' : 'processingError',
+				entry.config
+			)
+		);
 		return null;
 	}
 
@@ -394,6 +412,10 @@ window.vbfcPlayers = Object.assign( window.vbfcPlayers || {}, {
 	createPlayer,
 	disposePlayer,
 } );
+
+// Fetch the video.js language pack early so players are built already
+// localized (facades upgrade lazily, usually well after this).
+loadPlayerLanguage( documentLanguage( document ) );
 
 if ( document.readyState === 'loading' ) {
 	document.addEventListener( 'DOMContentLoaded', boot, { once: true } );

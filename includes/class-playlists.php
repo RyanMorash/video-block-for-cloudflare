@@ -32,7 +32,36 @@ final class Playlists {
 	/**
 	 * Remote video metadata cache lifetime.
 	 */
-	const REMOTE_CACHE_TTL = HOUR_IN_SECONDS;
+	const REMOTE_CACHE_TTL = 6 * HOUR_IN_SECONDS;
+
+	/**
+	 * Cron hook that warms the remote metadata cache.
+	 */
+	const WARM_HOOK = 'vbfc_warm_playlist_cache';
+
+	/**
+	 * Uncached remote lookups allowed while rendering one page.
+	 */
+	const RENDER_LOOKUP_BUDGET = 2;
+
+	/**
+	 * Timeout (seconds) for API calls made while rendering a page.
+	 */
+	const RENDER_TIMEOUT = 5;
+
+	/**
+	 * Whether a page render is in progress (remote lookups are budgeted).
+	 *
+	 * @var int
+	 */
+	private static $rendering = 0;
+
+	/**
+	 * Remaining uncached remote lookups for this request's renders.
+	 *
+	 * @var int
+	 */
+	private static $render_budget = self::RENDER_LOOKUP_BUDGET;
 
 	/**
 	 * Hook up.
@@ -43,6 +72,120 @@ final class Playlists {
 		// Keep entry metadata fresh when a video attachment changes.
 		add_action( 'updated_post_meta', array( $this, 'flush_entry_cache' ), 10, 4 );
 		add_action( 'added_post_meta', array( $this, 'flush_entry_cache' ), 10, 4 );
+
+		// Fetch metadata of videos outside the library ahead of page views.
+		add_action( 'vbfc_playlist_saved', array( __CLASS__, 'schedule_warm' ) );
+		add_action( self::WARM_HOOK, array( __CLASS__, 'warm_cache' ) );
+	}
+
+	/**
+	 * Schedule warming the remote metadata of a saved playlist's entries.
+	 *
+	 * @param array $playlist Saved playlist.
+	 * @return void
+	 */
+	public static function schedule_warm( $playlist ): void {
+		$uids = array();
+		foreach ( is_array( $playlist ) && isset( $playlist['entries'] ) && is_array( $playlist['entries'] ) ? $playlist['entries'] : array() as $entry ) {
+			if ( is_array( $entry ) && ! empty( $entry['uid'] ) ) {
+				$uids[] = (string) $entry['uid'];
+			}
+		}
+		$uids = self::uncached_remote_uids( $uids );
+		if ( $uids && ! wp_next_scheduled( self::WARM_HOOK, array( $uids ) ) ) {
+			wp_schedule_single_event( time(), self::WARM_HOOK, array( $uids ) );
+		}
+	}
+
+	/**
+	 * Cron: fetch metadata for playlist entries that are not in the library.
+	 *
+	 * @param array $uids UIDs.
+	 * @return void
+	 */
+	public static function warm_cache( $uids ): void {
+		$uids = self::uncached_remote_uids( is_array( $uids ) ? $uids : array() );
+		if ( ! $uids ) {
+			return;
+		}
+		self::prime_remote( $uids, null );
+		foreach ( self::uncached_remote_uids( $uids ) as $uid ) {
+			self::remote_video( $uid );
+		}
+	}
+
+	/**
+	 * UIDs that are neither in the library nor in the remote metadata cache.
+	 *
+	 * @param string[] $uids UIDs.
+	 * @return string[]
+	 */
+	private static function uncached_remote_uids( array $uids ): array {
+		$out = array();
+		foreach ( $uids as $uid ) {
+			$uid = Utils::sanitize_uid( (string) $uid );
+			if ( '' === $uid || isset( $out[ $uid ] ) ) {
+				continue;
+			}
+			if ( class_exists( Attachment::class ) && Attachment::find_by_uid( $uid ) ) {
+				continue;
+			}
+			if ( false !== get_transient( 'vbfc_video_' . $uid ) ) {
+				continue;
+			}
+			$out[ $uid ] = $uid;
+		}
+		return array_values( $out );
+	}
+
+	/**
+	 * Fetch several remote videos with one list request and cache them.
+	 *
+	 * @param string[] $uids    UIDs (uncached, not in the library).
+	 * @param int|null $timeout Request timeout (null: client default).
+	 * @return void
+	 */
+	private static function prime_remote( array $uids, ?int $timeout ): void {
+		if ( ! $uids || ! Status::has_credentials() ) {
+			return;
+		}
+		foreach ( array_chunk( $uids, 50 ) as $chunk ) {
+			try {
+				$result = Plugin::instance()->client()->list_videos(
+					array(
+						'id'    => $chunk,
+						'limit' => count( $chunk ),
+					),
+					$timeout
+				);
+			} catch ( \Exception $e ) {
+				return;
+			}
+			$wanted = array_flip( $chunk );
+			foreach ( isset( $result['videos'] ) && is_array( $result['videos'] ) ? $result['videos'] : array() as $video ) {
+				$uid = is_array( $video ) && isset( $video['uid'] ) ? Utils::sanitize_uid( (string) $video['uid'] ) : '';
+				if ( '' !== $uid && isset( $wanted[ $uid ] ) ) {
+					set_transient( 'vbfc_video_' . $uid, self::summarize_remote( $uid, $video ), self::REMOTE_CACHE_TTL );
+				}
+			}
+		}
+	}
+
+	/**
+	 * Cached subset of a Cloudflare video object.
+	 *
+	 * @param string $uid    UID.
+	 * @param array  $result Video object.
+	 * @return array
+	 */
+	private static function summarize_remote( string $uid, array $result ): array {
+		return array(
+			'uid'               => $uid,
+			'meta'              => array( 'name' => isset( $result['meta']['name'] ) ? (string) $result['meta']['name'] : '' ),
+			'duration'          => isset( $result['duration'] ) ? (float) $result['duration'] : 0,
+			'requireSignedURLs' => ! empty( $result['requireSignedURLs'] ),
+			'readyToStream'     => ! empty( $result['readyToStream'] ),
+		);
 	}
 
 	/**
@@ -143,11 +286,20 @@ final class Playlists {
 
 		$existing = isset( $index['playlists'][ $id ] ) && is_array( $index['playlists'][ $id ] ) ? $index['playlists'][ $id ] : array();
 
+		if ( isset( $existing['author'] ) ) {
+			$author = (int) $existing['author'];
+		} elseif ( $existing ) {
+			$author = 0; // Created before owners were tracked.
+		} else {
+			$author = isset( $playlist['author'] ) ? (int) $playlist['author'] : get_current_user_id();
+		}
+
 		$saved = array(
 			'id'          => $id,
 			'title'       => array_key_exists( 'title', $playlist ) ? sanitize_text_field( (string) $playlist['title'] ) : (string) ( $existing['title'] ?? '' ),
 			'description' => array_key_exists( 'description', $playlist ) ? sanitize_textarea_field( (string) $playlist['description'] ) : (string) ( $existing['description'] ?? '' ),
 			'entries'     => array_key_exists( 'entries', $playlist ) ? self::sanitize_entries( $playlist['entries'] ) : ( $existing['entries'] ?? array() ),
+			'author'      => max( 0, $author ),
 			'updated'     => time(),
 		);
 
@@ -165,6 +317,27 @@ final class Playlists {
 		do_action( 'vbfc_playlist_saved', $saved );
 
 		return $saved;
+	}
+
+	/**
+	 * Whether the current user may change or delete a saved playlist. Saved
+	 * playlists can be placed on any page, so editing other people's
+	 * playlists needs `edit_others_posts`.
+	 *
+	 * @param array $playlist Stored playlist.
+	 * @return bool
+	 */
+	public static function current_user_can_edit( array $playlist ): bool {
+		$author = (int) ( $playlist['author'] ?? 0 );
+		$can    = current_user_can( 'edit_others_posts' ) || ( $author > 0 && get_current_user_id() === $author && current_user_can( 'upload_files' ) );
+
+		/**
+		 * Filters whether the current user may edit or delete a saved playlist.
+		 *
+		 * @param bool  $can      Whether allowed.
+		 * @param array $playlist Stored playlist.
+		 */
+		return (bool) apply_filters( 'vbfc_can_edit_playlist', $can, $playlist );
 	}
 
 	/**
@@ -282,6 +455,7 @@ final class Playlists {
 
 		$remote = self::remote_video( $uid );
 		if ( ! empty( $remote ) ) {
+			$data['remote']     = true;
 			$is_private         = ! empty( $remote['requireSignedURLs'] );
 			$data['title']      = isset( $remote['meta']['name'] ) ? sanitize_text_field( (string) $remote['meta']['name'] ) : '';
 			$data['duration']   = isset( $remote['duration'] ) ? max( 0.0, (float) $remote['duration'] ) : 0.0;
@@ -312,18 +486,25 @@ final class Playlists {
 			return array();
 		}
 
+		// Page renders never block on many sequential API calls: past a small
+		// budget, render without metadata and warm the cache in the background.
+		if ( self::$rendering > 0 ) {
+			if ( self::$render_budget <= 0 ) {
+				if ( ! wp_next_scheduled( self::WARM_HOOK, array( array( $uid ) ) ) ) {
+					wp_schedule_single_event( time(), self::WARM_HOOK, array( array( $uid ) ) );
+				}
+				return array();
+			}
+			--self::$render_budget;
+		}
+
 		$video = array();
 		$ttl   = self::REMOTE_CACHE_TTL;
 		try {
-			$result = Plugin::instance()->client()->get_video( $uid );
+			$client = Plugin::instance()->client();
+			$result = self::$rendering > 0 ? $client->get_video( $uid, self::RENDER_TIMEOUT ) : $client->get_video( $uid );
 			if ( is_array( $result ) ) {
-				$video = array(
-					'uid'               => $uid,
-					'meta'              => array( 'name' => isset( $result['meta']['name'] ) ? (string) $result['meta']['name'] : '' ),
-					'duration'          => isset( $result['duration'] ) ? (float) $result['duration'] : 0,
-					'requireSignedURLs' => ! empty( $result['requireSignedURLs'] ),
-					'readyToStream'     => ! empty( $result['readyToStream'] ),
-				);
+				$video = self::summarize_remote( $uid, $result );
 			}
 		} catch ( \Exception $e ) {
 			// Negative-cache failures briefly so page views never hammer the API.
@@ -462,6 +643,13 @@ final class Playlists {
 		$title          = isset( $attrs['title'] ) && is_string( $attrs['title'] ) ? sanitize_text_field( $attrs['title'] ) : '';
 		$post_id        = Player_Renderer::context_post_id( $block );
 
+		// One batched lookup for entries outside the library (short timeout).
+		$uncached = self::uncached_remote_uids( wp_list_pluck( $entries, 'uid' ) );
+		if ( $uncached && ! Player_Renderer::is_editor_context() ) {
+			self::prime_remote( $uncached, self::RENDER_TIMEOUT );
+		}
+
+		++self::$rendering;
 		$items = array();
 		foreach ( $entries as $index => $entry ) {
 			$data        = self::entry_data( $entry['uid'] );
@@ -470,19 +658,27 @@ final class Playlists {
 				/* translators: %d: position of the video in the playlist. */
 				$entry_title = sprintf( __( 'Video %d', 'video-block-for-cloudflare' ), $index + 1 );
 			}
-			$args    = array(
+			$args = array(
 				'uid'      => $entry['uid'],
 				'id'       => ! empty( $entry['id'] ) ? (int) $entry['id'] : $data['attachment_id'],
 				'title'    => $entry_title,
 				'postId'   => $post_id,
 				'duration' => $data['duration'],
 			);
+			if ( empty( $args['id'] ) && ! empty( $data['remote'] ) ) {
+				// Videos outside the library: follow their Stream setting.
+				$args['privacySetting'] = $data['is_private'] ? Privacy::PRIVATE : Privacy::PUBLIC;
+			}
 			$items[] = array(
 				'args'   => $args,
 				'config' => Player_Renderer::player_config( $args ),
 				'data'   => $data,
 				'title'  => $entry_title,
 			);
+		}
+		--self::$rendering;
+		if ( 0 === self::$rendering ) {
+			self::$render_budget = self::RENDER_LOOKUP_BUDGET;
 		}
 
 		$classes = array( 'vbfc-playlist', 'is-layout-' . $layout );

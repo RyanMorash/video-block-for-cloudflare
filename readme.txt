@@ -1,14 +1,14 @@
-=== Video Block for Cloudflare Stream ===
+=== Video Block for Cloudflare ===
 Contributors: ryanmorash
 Tags: video, cloudflare, stream, video player, hls
-Requires at least: 6.6
-Tested up to: 6.9
+Requires at least: 6.7
+Tested up to: 7.1
 Requires PHP: 7.4
 Stable tag: 1.0.0
 License: GPLv3 or later
 License URI: https://www.gnu.org/licenses/gpl-3.0.html
 
-Host videos on Cloudflare Stream and play them with a fast, accessible video.js player. A VideoPress-style block, library, uploader and settings for WordPress.
+Host videos on Cloudflare Stream and play them with a fast video.js player: a VideoPress-style block, library and uploader for WordPress.
 
 == Description ==
 
@@ -45,6 +45,17 @@ This plugin connects to Cloudflare to store, encode and deliver your videos. It 
 * API requests (listing, updating and deleting videos, captions, analytics) authenticated with the API token you provide.
 
 Visitors' browsers load the player media (HLS manifests, video segments, thumbnails, captions) from your Cloudflare Stream customer domain (`customer-<code>.cloudflarestream.com`). Cloudflare's [Terms of Service](https://www.cloudflare.com/terms/) and [Privacy Policy](https://www.cloudflare.com/privacypolicy/) apply.
+
+= Source code and build =
+
+The JavaScript and CSS in the `build/` folder are compiled and minified. The human-readable source (`src/`), the build configuration (`package.json`, `webpack.config.js`) and the tests are public at [github.com/RyanMorash/video-block-for-cloudflare](https://github.com/RyanMorash/video-block-for-cloudflare).
+
+To rebuild the assets from source you need Node.js 22 and npm. In the plugin's source folder, run:
+
+`npm ci`
+`npm run build`
+
+The build uses [@wordpress/scripts](https://www.npmjs.com/package/@wordpress/scripts) (webpack) and writes the compiled files to `build/`. The PHP code in `includes/` is shipped uncompiled.
 
 == Installation ==
 
@@ -90,7 +101,7 @@ Yes. Enable **Restrict embedding to allowed origins** in the settings. New uploa
 
 = Large uploads fail or stop part way. =
 
-Uploads are resumable: if the connection drops, pause and resume, or start the upload again with the same file and it continues where it stopped. Cloudflare limits a single video to 30 GB and six hours. Make sure your server allows the small REST requests the uploader makes (the video itself goes straight to Cloudflare).
+Uploads are resumable: if the connection drops the uploader retries automatically, and you can pause and resume while the page stays open. Cloudflare limits a single video to 30 GB and six hours. Make sure your server allows the small REST requests the uploader makes (the video itself goes straight to Cloudflare).
 
 = Videos stay "processing". =
 

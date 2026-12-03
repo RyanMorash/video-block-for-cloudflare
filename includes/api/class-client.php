@@ -410,12 +410,13 @@ class Client {
 	/**
 	 * List videos.
 	 *
-	 * @param array $q search, status, after, before, start, end, limit, asc,
-	 *                 creator, include_counts, type, video_name, id (string|array).
+	 * @param array    $q       search, status, after, before, start, end, limit, asc,
+	 *                          creator, include_counts, type, video_name, id (string|array).
+	 * @param int|null $timeout Optional timeout override (seconds).
 	 * @return array{videos:array,total:int|null,range:int|null}
 	 * @throws Api_Exception On failure.
 	 */
-	public function list_videos( array $q = array() ): array {
+	public function list_videos( array $q = array(), ?int $timeout = null ): array {
 		$allowed = array( 'search', 'status', 'after', 'before', 'start', 'end', 'limit', 'asc', 'creator', 'include_counts', 'type', 'video_name', 'id', 'name' );
 		$query   = array();
 
@@ -437,8 +438,9 @@ class Client {
 			'GET',
 			'/stream',
 			array(
-				'query' => $query,
-				'raw'   => true,
+				'query'   => $query,
+				'raw'     => true,
+				'timeout' => $timeout,
 			)
 		);
 
@@ -465,12 +467,13 @@ class Client {
 	/**
 	 * Get a video.
 	 *
-	 * @param string $uid UID.
+	 * @param string   $uid     UID.
+	 * @param int|null $timeout Optional timeout override (seconds).
 	 * @return array Video object.
 	 * @throws Api_Exception On failure.
 	 */
-	public function get_video( string $uid ): array {
-		return (array) $this->request( 'GET', '/stream/' . $this->uid( $uid ) );
+	public function get_video( string $uid, ?int $timeout = null ): array {
+		return (array) $this->request( 'GET', '/stream/' . $this->uid( $uid ), array( 'timeout' => $timeout ) );
 	}
 
 	/**

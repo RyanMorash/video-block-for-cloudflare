@@ -108,6 +108,275 @@ final class Attachment {
 		add_action( 'added_post_meta', array( $this, 'flush_uid_cache' ), 10, 4 );
 		add_action( 'updated_post_meta', array( $this, 'flush_uid_cache' ), 10, 4 );
 		add_action( 'deleted_post_meta', array( $this, 'flush_uid_cache' ), 10, 4 );
+
+		// Media library integration for Stream-only attachments.
+		add_filter( 'get_edit_post_link', array( $this, 'edit_post_link' ), 10, 3 );
+		add_action( 'attachment_updated', array( $this, 'attachment_updated' ), 10, 3 );
+		add_action( self::PUSH_META_HOOK, array( __CLASS__, 'push_meta' ) );
+		add_action( 'wp_enqueue_media', array( $this, 'enqueue_media_integration' ) );
+	}
+
+	/**
+	 * Cron hook that pushes a title/description edit to Stream.
+	 *
+	 * @var string
+	 */
+	const PUSH_META_HOOK = 'vbfc_push_attachment_meta';
+
+	/**
+	 * Nesting depth of plugin-initiated attachment updates (no push back to Stream).
+	 *
+	 * @var int
+	 */
+	private static $suspend_push = 0;
+
+	/**
+	 * Run a callback without pushing the resulting attachment edits to Stream
+	 * (the caller pushes them itself, or the data came from Stream).
+	 *
+	 * @param callable $callback Callback.
+	 * @return mixed Callback result.
+	 */
+	public static function without_push( callable $callback ) {
+		++self::$suspend_push;
+		try {
+			return $callback();
+		} finally {
+			--self::$suspend_push;
+		}
+	}
+
+	/**
+	 * Point "Edit" links of Stream-only attachments at the plugin's video
+	 * screen: the core attachment editor cannot play them.
+	 *
+	 * @param string $link    Edit link.
+	 * @param int    $post_id Post id.
+	 * @param string $context Context ('display' escapes ampersands).
+	 * @return string
+	 */
+	public function edit_post_link( $link, $post_id, $context ) {
+		unset( $context );
+		$post_id = (int) $post_id;
+		if ( ! $link || VBFC_MIME_TYPE !== get_post_mime_type( $post_id ) || ! current_user_can( 'upload_files' ) ) {
+			return $link;
+		}
+		return Admin_Page::url( '/video/' . $post_id );
+	}
+
+	/**
+	 * Title/description edits made in core screens (attachment editor, media
+	 * modal sidebar): rebuild chapters and push the change to Stream.
+	 *
+	 * @param int     $post_id     Attachment id.
+	 * @param WP_Post $post_after  Attachment after the update.
+	 * @param WP_Post $post_before Attachment before the update.
+	 * @return void
+	 */
+	public function attachment_updated( $post_id, $post_after, $post_before ) {
+		$post_id = (int) $post_id;
+		if ( self::$suspend_push > 0 || ! $post_after instanceof WP_Post || ! $post_before instanceof WP_Post || '' === self::get_uid( $post_id ) ) {
+			return;
+		}
+		$title_changed       = (string) $post_after->post_title !== (string) $post_before->post_title;
+		$description_changed = (string) $post_after->post_content !== (string) $post_before->post_content;
+		if ( ! $title_changed && ! $description_changed ) {
+			return;
+		}
+
+		if ( $description_changed && class_exists( __NAMESPACE__ . '\\Chapters' ) ) {
+			Chapters::update_for_attachment( $post_id );
+		}
+
+		if ( Status::has_credentials() && ! wp_next_scheduled( self::PUSH_META_HOOK, array( $post_id ) ) ) {
+			wp_schedule_single_event( time(), self::PUSH_META_HOOK, array( $post_id ) );
+		}
+	}
+
+	/**
+	 * Cron: push an attachment's title and description to Stream meta.
+	 *
+	 * @param int $attachment_id Attachment id.
+	 * @return void
+	 */
+	public static function push_meta( $attachment_id ): void {
+		$attachment_id = (int) $attachment_id;
+		$uid           = self::get_uid( $attachment_id );
+		$post          = get_post( $attachment_id );
+		if ( '' === $uid || ! $post instanceof WP_Post || ! Status::has_credentials() ) {
+			return;
+		}
+		try {
+			$client = Plugin::instance()->client();
+			$remote = $client->get_video( $uid );
+			$meta   = isset( $remote['meta'] ) && is_array( $remote['meta'] ) ? $remote['meta'] : array();
+
+			$meta['name'] = html_entity_decode( (string) $post->post_title, ENT_QUOTES, get_bloginfo( 'charset' ) );
+			if ( '' !== (string) $post->post_content ) {
+				$meta['description'] = (string) $post->post_content;
+			} else {
+				unset( $meta['description'] );
+			}
+			if ( empty( $meta['wp_site'] ) ) {
+				$meta['wp_site'] = home_url();
+			}
+			$client->update_video( $uid, array( 'meta' => array_map( 'strval', array_filter( $meta, 'is_scalar' ) ) ) );
+		} catch ( Api_Exception $e ) {
+			$retry = $e->get_retry_after();
+			if ( $retry > 0 || $e->get_status() >= 500 || 0 === $e->get_status() ) {
+				wp_schedule_single_event( time() + max( 60, $retry ), self::PUSH_META_HOOK, array( $attachment_id ) );
+			}
+			Attachment_Sync::log( sprintf( 'Could not push title/description of attachment %d to Stream: %s', $attachment_id, $e->getMessage() ) );
+		}
+	}
+
+	/**
+	 * Media modal / Media Library integration: play Stream-only attachments in
+	 * the attachment details view with the plugin player, show processing
+	 * state, and refresh processing items live through Heartbeat.
+	 *
+	 * @return void
+	 */
+	public function enqueue_media_integration() {
+		if ( ! current_user_can( 'upload_files' ) ) {
+			return;
+		}
+
+		// The two-column attachment details (Media Library grid) play Stream
+		// videos with the plugin player (the facade is upgraded on insertion).
+		global $pagenow;
+		if ( is_admin() && 'upload.php' === $pagenow ) {
+			Player_Renderer::enqueue();
+		}
+
+		$i18n = array(
+			'processing' => __( 'This video is still processing on Cloudflare Stream.', 'video-block-for-cloudflare' ),
+			/* translators: %s: percentage complete, e.g. 42%. */
+			'percent'    => __( 'Processing: %s', 'video-block-for-cloudflare' ),
+			'error'      => __( 'Cloudflare Stream could not process this video:', 'video-block-for-cloudflare' ),
+			'edit'       => __( 'Edit in Cloudflare Stream', 'video-block-for-cloudflare' ),
+		);
+
+		$details = <<<'JS'
+( function ( $, _ ) {
+	var media = window.wp && window.wp.media;
+	if ( ! media || ! media.view || ! media.view.Attachment || ! media.view.Attachment.Details ) {
+		return;
+	}
+	var i18n = window.vbfcMediaI18n || {};
+	var FINAL = [ 'ready', 'error' ];
+
+	function decorate( view ) {
+		var vbfc = view.model && view.model.get( 'vbfc' );
+		if ( ! vbfc ) {
+			return;
+		}
+		var $wrapper = view.$( '.wp-media-wrapper.wp-video' );
+		if ( vbfc.player_html && $wrapper.length ) {
+			// MediaElement cannot play a Stream source: swap in the plugin player.
+			if ( media.mixin && media.mixin.removeAllPlayers ) {
+				media.mixin.removeAllPlayers();
+			}
+			$wrapper.replaceWith( $( '<div class="vbfc-media-player" />' ).html( vbfc.player_html ) );
+		}
+
+		view.$( '.vbfc-media-status' ).remove();
+		var $status = $( '<div class="vbfc-media-status" />' );
+		if ( vbfc.error ) {
+			$status.append( $( '<p class="vbfc-media-status__error" />' ).text( ( i18n.error || '' ) + ' ' + vbfc.error ) );
+		} else if ( vbfc.status && -1 === _.indexOf( FINAL, vbfc.status ) ) {
+			var text = i18n.processing || '';
+			if ( vbfc.pct > 0 && i18n.percent ) {
+				text += ' ' + i18n.percent.replace( '%s', Math.round( vbfc.pct ) + '%' );
+			}
+			$status.append( $( '<p class="vbfc-media-status__processing" />' ).text( text ) );
+		}
+		if ( vbfc.edit_url ) {
+			$status.append( $( '<p />' ).append( $( '<a />' ).attr( 'href', vbfc.edit_url ).text( i18n.edit || '' ) ) );
+		}
+		if ( $status.children().length ) {
+			var $target = view.$( '.attachment-info, .details' ).first();
+			if ( $target.length ) {
+				$target.after( $status );
+			} else {
+				view.$el.append( $status );
+			}
+		}
+	}
+
+	var Details = media.view.Attachment.Details;
+	if ( ! Details.prototype.vbfcPatched ) {
+		var render = Details.prototype.render;
+		Details.prototype.render = function () {
+			var result = render.apply( this, arguments );
+			decorate( this );
+			return result;
+		};
+		Details.prototype.vbfcPatched = true;
+	}
+} )( window.jQuery, window._ );
+JS;
+
+		$heartbeat = <<<'JS'
+( function ( $, _ ) {
+	var FINAL = [ 'ready', 'error' ];
+
+	function models() {
+		var media = window.wp && window.wp.media;
+		return media && media.model && media.model.Attachments && media.model.Attachments.all ? media.model.Attachments.all : null;
+	}
+
+	$( document ).on( 'heartbeat-send', function ( event, data ) {
+		var all = models();
+		if ( ! all ) {
+			return;
+		}
+		var ids = [];
+		all.each( function ( model ) {
+			var vbfc = model.get( 'vbfc' );
+			if ( vbfc && vbfc.status && -1 === _.indexOf( FINAL, vbfc.status ) && ids.length < 20 ) {
+				ids.push( model.id );
+			}
+		} );
+		if ( ids.length ) {
+			data.vbfc_processing = ids;
+			if ( window.wp && window.wp.heartbeat && window.wp.heartbeat.interval ) {
+				window.wp.heartbeat.interval( 15 );
+			}
+		}
+	} );
+
+	$( document ).on( 'heartbeat-tick', function ( event, data ) {
+		var all = models();
+		if ( ! all || ! data || ! data.vbfc_processing ) {
+			return;
+		}
+		_.each( data.vbfc_processing, function ( status, id ) {
+			var model = all.get( parseInt( id, 10 ) );
+			if ( ! model || ! status ) {
+				return;
+			}
+			if ( -1 !== _.indexOf( FINAL, status.status ) ) {
+				// Reload the full attachment (poster, player markup, sizes).
+				model.fetch();
+				return;
+			}
+			var changes = { vbfc: _.extend( {}, model.get( 'vbfc' ), status ) };
+			if ( status.poster ) {
+				var image = { src: status.poster, width: model.get( 'width' ) || 640, height: model.get( 'height' ) || 360 };
+				changes.image = image;
+				changes.thumb = image;
+			}
+			model.set( changes );
+		} );
+	} );
+} )( window.jQuery, window._ );
+JS;
+
+		wp_add_inline_script( 'media-views', 'window.vbfcMediaI18n = ' . wp_json_encode( $i18n ) . ";\n" . $details, 'after' );
+
+		wp_enqueue_script( 'heartbeat' );
+		wp_add_inline_script( 'heartbeat', $heartbeat, 'after' );
 	}
 
 	/**
@@ -154,7 +423,12 @@ final class Attachment {
 					if ( ! $id || '' === self::get_uid( $id ) ) {
 						return null;
 					}
-					return self::to_rest( $id );
+					// Core serves unattached media to anyone: only people who manage
+					// media get the full object (original uid, captions, origins...).
+					if ( current_user_can( 'upload_files' ) || current_user_can( 'edit_post', $id ) ) {
+						return self::to_rest( $id );
+					}
+					return self::to_public_rest( $id );
 				},
 				'schema'       => array(
 					'description' => __( 'Cloudflare Stream video data.', 'video-block-for-cloudflare' ),
@@ -202,6 +476,11 @@ final class Attachment {
 	 * @return array
 	 */
 	public function filter_rest_query( $args, $request ) {
+		// The media endpoint is public; the Stream filters (which can enumerate
+		// private videos) are for people who manage media.
+		if ( ! current_user_can( 'upload_files' ) ) {
+			return $args;
+		}
 		return self::apply_query_filters(
 			$args,
 			array(
@@ -390,6 +669,20 @@ final class Attachment {
 		$response['type'] = 'video';
 		if ( VBFC_MIME_TYPE === $attachment->post_mime_type ) {
 			$response['subtype'] = 'cloudflare-stream';
+
+			// Attachment details: the core <video> cannot play the Stream watch page.
+			if ( current_user_can( 'upload_files' ) ) {
+				$response['vbfc']['edit_url'] = Admin_Page::url( '/video/' . $attachment->ID );
+				if ( $data['ready'] ) {
+					$response['vbfc']['player_html'] = Player_Renderer::render(
+						array(
+							'uid'    => $uid,
+							'id'     => (int) $attachment->ID,
+							'postId' => 0,
+						)
+					);
+				}
+			}
 		}
 
 		$width  = $data['width'] > 0 ? $data['width'] : 640;
@@ -532,6 +825,32 @@ final class Attachment {
 			wp_cache_set( $cache_key, $id, self::CACHE_GROUP, HOUR_IN_SECONDS );
 		}
 		return $id;
+	}
+
+	/**
+	 * Find the attachment that keeps a UID as its pre-trim original.
+	 *
+	 * @param string $uid Stream UID.
+	 * @return int Attachment id or 0.
+	 */
+	public static function find_by_original_uid( string $uid ): int {
+		$uid = Utils::sanitize_uid( $uid );
+		if ( '' === $uid ) {
+			return 0;
+		}
+		$ids = get_posts(
+			array(
+				'post_type'        => 'attachment',
+				'post_status'      => 'any',
+				'posts_per_page'   => 1,
+				'fields'           => 'ids',
+				'no_found_rows'    => true,
+				'suppress_filters' => true,
+				'meta_key'         => '_vbfc_original_uid', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key
+				'meta_value'       => $uid, // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_value
+			)
+		);
+		return $ids ? (int) $ids[0] : 0;
 	}
 
 	/**
@@ -754,13 +1073,18 @@ final class Attachment {
 		}
 
 		if ( '' === trim( (string) $post->post_title ) && ! empty( $video['meta']['name'] ) && is_string( $video['meta']['name'] ) ) {
-			wp_update_post(
-				wp_slash(
-					array(
-						'ID'         => $attachment_id,
-						'post_title' => sanitize_text_field( $video['meta']['name'] ),
-					)
-				)
+			// The title comes from Stream: do not push it back.
+			self::without_push(
+				static function () use ( $attachment_id, $video ) {
+					return wp_update_post(
+						wp_slash(
+							array(
+								'ID'         => $attachment_id,
+								'post_title' => sanitize_text_field( $video['meta']['name'] ),
+							)
+						)
+					);
+				}
 			);
 		}
 
@@ -828,8 +1152,26 @@ final class Attachment {
 			return $e->to_wp_error();
 		}
 
+		// Captions already pending before this sync; on_ready() (run by
+		// apply_remote() on the first ready transition) refreshes them itself.
+		$captions_pending = metadata_exists( 'post', $attachment_id, '_vbfc_captions_pending' );
+		$ready_uid        = (string) get_post_meta( $attachment_id, '_vbfc_ready_uid', true );
+
 		if ( is_array( $video ) ) {
 			self::apply_remote( $attachment_id, $video );
+		}
+
+		// Captions still being generated: refresh the cached list.
+		if (
+			$captions_pending
+			&& metadata_exists( 'post', $attachment_id, '_vbfc_captions_pending' )
+			&& (string) get_post_meta( $attachment_id, '_vbfc_ready_uid', true ) === $ready_uid
+		) {
+			try {
+				Attachment_Sync::refresh_captions( $attachment_id );
+			} catch ( Api_Exception $e ) {
+				Attachment_Sync::log( sprintf( 'Caption refresh failed for %s: %s', $uid, $e->getMessage() ) );
+			}
 		}
 
 		return self::to_rest( $attachment_id );
@@ -1012,6 +1354,46 @@ final class Attachment {
 		 * @param int   $attachment_id Attachment id.
 		 */
 		return (array) apply_filters( 'vbfc_video_data', $data, $attachment_id );
+	}
+
+	/**
+	 * Public subset of the video object for people who do not manage media
+	 * (the `vbfc` REST field is readable by anyone who can read the attachment).
+	 * Private videos never expose their uid, download URL or editing data.
+	 *
+	 * @param int $attachment_id Attachment id.
+	 * @return array
+	 */
+	public static function to_public_rest( int $attachment_id ): array {
+		$data    = self::to_rest( $attachment_id );
+		$private = self::needs_token( $attachment_id );
+
+		$public = array(
+			'id'            => $data['id'],
+			'uid'           => $private ? '' : $data['uid'],
+			'title'         => $data['title'],
+			'status'        => $data['status'],
+			'ready'         => $data['ready'],
+			'duration'      => $data['duration'],
+			'width'         => $data['width'],
+			'height'        => $data['height'],
+			'is_private'    => $private,
+			'display_embed' => $data['display_embed'],
+			'rating'        => $data['rating'],
+			'poster'        => $data['poster'],
+			'hls'           => $data['hls'],
+			'watch_url'     => $private ? '' : $data['watch_url'],
+			'chapters'      => $private ? array() : $data['chapters'],
+			'mime_type'     => $data['mime_type'],
+		);
+
+		/**
+		 * Filters the public subset of the video object.
+		 *
+		 * @param array $public        Public data.
+		 * @param int   $attachment_id Attachment id.
+		 */
+		return (array) apply_filters( 'vbfc_public_video_data', $public, $attachment_id );
 	}
 
 	/**

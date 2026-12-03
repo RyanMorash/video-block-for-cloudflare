@@ -138,7 +138,9 @@ class UploadsControllerTest extends VBFC_TestCase {
 		$this->assertGreaterThan( 0, $data['attachment_id'] );
 
 		$request = CF_Mock::last_request( 'POST', '#^/stream/direct_upload$#' );
-		$this->assertSame( 21600, (int) $request['json']['maxDurationSeconds'] );
+		// Sized per upload (storage is reserved until the upload completes): a 1 MB
+		// file reserves the 10-minute minimum, not 6 hours.
+		$this->assertSame( 600, (int) $request['json']['maxDurationSeconds'] );
 		$this->assertFalse( $request['json']['requireSignedURLs'] );
 		$this->assertSame( 'wp-' . get_current_blog_id() . '-' . $user, $request['json']['creator'] );
 		$this->assertSame( home_url(), $request['json']['meta']['wp_site'] );
@@ -220,7 +222,8 @@ class UploadsControllerTest extends VBFC_TestCase {
 		$this->assertSame( '734003200', $request['headers']['upload-length'] );
 
 		$meta = self::parse_metadata( $request['headers']['upload-metadata'] );
-		$this->assertSame( '21600', $meta['maxdurationseconds'] );
+		// 700 MB estimated at 200 kbit/s.
+		$this->assertSame( '29361', $meta['maxdurationseconds'] );
 		$this->assertContains( 'holiday-2026.mp4', array( isset( $meta['name'] ) ? $meta['name'] : '', isset( $meta['filename'] ) ? $meta['filename'] : '' ) );
 		$this->assertArrayNotHasKey( 'requiresignedurls', $meta, 'Public uploads do not require signed URLs' );
 	}
@@ -272,7 +275,27 @@ class UploadsControllerTest extends VBFC_TestCase {
 		$meta = self::parse_metadata( CF_Mock::last_request( 'POST', '#^/stream$#' )['headers']['upload-metadata'] );
 		$this->assertArrayNotHasKey( 'watermark', $meta );
 		$this->assertArrayNotHasKey( 'requiresignedurls', $meta, 'Client cannot choose privacy through metadata' );
-		$this->assertSame( '21600', $meta['maxdurationseconds'], 'Client cannot raise the duration limit' );
+		$this->assertSame( '29361', $meta['maxdurationseconds'], 'Client cannot raise the duration limit through metadata' );
+	}
+
+	public function test_duration_hint_sizes_reservation() {
+		$this->login( 'author' );
+		$this->rest(
+			'POST',
+			'/vbfc/v1/uploads/direct',
+			array(
+				'name'     => 'talk.mp4',
+				'size'     => 1048576,
+				'duration' => 3600,
+			)
+		);
+		$request = CF_Mock::last_request( 'POST', '#^/stream/direct_upload$#' );
+		$this->assertSame( 4620, (int) $request['json']['maxDurationSeconds'], 'Duration + 25% + 2 minutes headroom' );
+
+		// Long recordings may use Cloudflare's 10 hour maximum.
+		$this->tus( array(), array( 'duration' => 8 * HOUR_IN_SECONDS ) );
+		$meta = self::parse_metadata( CF_Mock::last_request( 'POST', '#^/stream$#' )['headers']['upload-metadata'] );
+		$this->assertSame( '36000', $meta['maxdurationseconds'] );
 	}
 
 	public function test_tus_post_parent() {

@@ -136,19 +136,20 @@ final class Stats {
 	/**
 	 * Build the GraphQL query.
 	 *
-	 * @param bool   $with_views Include the playback events dataset.
-	 * @param string $uid        Optional uid filter.
+	 * Only delivered minutes are queried: they are counted for any player.
+	 * Cloudflare's playback-event datasets are fed by the Stream iframe
+	 * player's beacons, which this plugin's video.js player never sends, so
+	 * view counts are not reported (`has_views` is false).
+	 *
+	 * @param string $uid Optional uid filter.
 	 * @return string
 	 */
-	private static function build_query( bool $with_views, string $uid ): string {
+	private static function build_query( string $uid ): string {
 		$filter    = '{ date_geq: $start, date_leq: $end' . ( '' !== $uid ? ', uid: $uid' : '' ) . ' }';
 		$variables = '$accountTag: string!, $start: Date!, $end: Date!' . ( '' !== $uid ? ', $uid: string!' : '' );
 
 		$query  = 'query VbfcStreamStats(' . $variables . ') { viewer { accounts(filter: { accountTag: $accountTag }) { ';
 		$query .= 'streamMinutesViewedAdaptiveGroups(limit: ' . self::GROUP_LIMIT . ', filter: ' . $filter . ', orderBy: [sum_minutesViewed_DESC]) { sum { minutesViewed } dimensions { uid date } } ';
-		if ( $with_views ) {
-			$query .= 'videoPlaybackEventsAdaptiveGroups(limit: ' . self::GROUP_LIMIT . ', filter: ' . $filter . ') { count dimensions { uid date } } ';
-		}
 		$query .= '} } }';
 		return $query;
 	}
@@ -171,18 +172,13 @@ final class Stats {
 			$variables['uid'] = $uid;
 		}
 
-		// Try minutes + views; fall back to minutes only when the playback
-		// events dataset is not available to this token/account.
-		$account = null;
-		$error   = '';
-		foreach ( array( true, false ) as $with_views ) {
-			$response = self::run_query( self::build_query( $with_views, $uid ), $variables );
-			if ( is_wp_error( $response ) ) {
-				$error = $response->get_error_message();
-				continue;
-			}
+		$account  = null;
+		$error    = '';
+		$response = self::run_query( self::build_query( $uid ), $variables );
+		if ( is_wp_error( $response ) ) {
+			$error = $response->get_error_message();
+		} else {
 			$account = $response;
-			break;
 		}
 
 		if ( null === $account ) {
@@ -216,25 +212,6 @@ final class Stats {
 					);
 				}
 				$videos[ $g_uid ]['minutes'] += $minutes;
-			}
-		}
-
-		$view_groups = isset( $account['videoPlaybackEventsAdaptiveGroups'] ) && is_array( $account['videoPlaybackEventsAdaptiveGroups'] ) ? $account['videoPlaybackEventsAdaptiveGroups'] : array();
-		foreach ( $view_groups as $group ) {
-			$count = isset( $group['count'] ) ? (int) $group['count'] : 0;
-			$date  = isset( $group['dimensions']['date'] ) ? (string) $group['dimensions']['date'] : '';
-			$g_uid = isset( $group['dimensions']['uid'] ) ? strtolower( (string) $group['dimensions']['uid'] ) : '';
-			if ( isset( $days[ $date ] ) ) {
-				$days[ $date ]['views'] += $count;
-			}
-			if ( Utils::is_valid_uid( $g_uid ) ) {
-				if ( ! isset( $videos[ $g_uid ] ) ) {
-					$videos[ $g_uid ] = array(
-						'minutes' => 0.0,
-						'views'   => 0,
-					);
-				}
-				$videos[ $g_uid ]['views'] += $count;
 			}
 		}
 
@@ -277,7 +254,7 @@ final class Stats {
 			'uid'          => $uid,
 			'start'        => $range['start'],
 			'end'          => $range['end'],
-			'has_views'    => ! empty( $view_groups ) || isset( $account['videoPlaybackEventsAdaptiveGroups'] ),
+			'has_views'    => false,
 			'totals'       => array(
 				'minutes_viewed' => round( (float) $total_minutes, 2 ),
 				'views'          => (int) $total_views,
@@ -396,17 +373,22 @@ final class Stats {
 			return;
 		}
 
-		printf(
-			'<p>%s</p>',
-			esc_html(
-				sprintf(
-					/* translators: 1: minutes viewed, 2: number of views. */
-					__( 'Last 7 days: %1$s minutes viewed, %2$s views.', 'video-block-for-cloudflare' ),
-					number_format_i18n( (float) $stats['totals']['minutes_viewed'], 0 ),
-					number_format_i18n( (int) $stats['totals']['views'] )
-				)
-			)
-		);
+		$has_views = ! empty( $stats['has_views'] );
+		if ( $has_views ) {
+			$summary = sprintf(
+				/* translators: 1: minutes viewed, 2: number of views. */
+				__( 'Last 7 days: %1$s minutes viewed, %2$s views.', 'video-block-for-cloudflare' ),
+				number_format_i18n( (float) $stats['totals']['minutes_viewed'], 0 ),
+				number_format_i18n( (int) $stats['totals']['views'] )
+			);
+		} else {
+			$summary = sprintf(
+				/* translators: %s: minutes viewed. */
+				__( 'Last 7 days: %s minutes viewed.', 'video-block-for-cloudflare' ),
+				number_format_i18n( (float) $stats['totals']['minutes_viewed'], 0 )
+			);
+		}
+		printf( '<p>%s</p>', esc_html( $summary ) );
 
 		$top = array_slice( (array) $stats['top'], 0, 5 );
 		if ( empty( $top ) ) {
@@ -414,7 +396,9 @@ final class Stats {
 		} else {
 			echo '<table class="widefat striped vbfc-top-videos"><thead><tr>';
 			echo '<th scope="col">' . esc_html__( 'Video', 'video-block-for-cloudflare' ) . '</th>';
-			echo '<th scope="col" class="num">' . esc_html__( 'Views', 'video-block-for-cloudflare' ) . '</th>';
+			if ( $has_views ) {
+				echo '<th scope="col" class="num">' . esc_html__( 'Views', 'video-block-for-cloudflare' ) . '</th>';
+			}
 			echo '<th scope="col" class="num">' . esc_html__( 'Minutes', 'video-block-for-cloudflare' ) . '</th>';
 			echo '</tr></thead><tbody>';
 			foreach ( $top as $row ) {
@@ -426,7 +410,9 @@ final class Stats {
 					echo '<code>' . esc_html( $title ) . '</code>';
 				}
 				echo '</td>';
-				echo '<td class="num">' . esc_html( number_format_i18n( (int) $row['views'] ) ) . '</td>';
+				if ( $has_views ) {
+					echo '<td class="num">' . esc_html( number_format_i18n( (int) $row['views'] ) ) . '</td>';
+				}
 				echo '<td class="num">' . esc_html( number_format_i18n( (float) $row['minutes'], 1 ) ) . '</td>';
 				echo '</tr>';
 			}

@@ -125,5 +125,10 @@ final class Activator {
 	public static function deactivate_site(): void {
 		wp_clear_scheduled_hook( self::DAILY_HOOK );
 		wp_clear_scheduled_hook( self::POLL_HOOK );
+		if ( function_exists( 'wp_unschedule_hook' ) ) {
+			foreach ( array( 'vbfc_retry_ready', 'vbfc_reconcile_privacy', 'vbfc_push_attachment_meta', 'vbfc_warm_playlist_cache' ) as $hook ) {
+				wp_unschedule_hook( $hook );
+			}
+		}
 	}
 }

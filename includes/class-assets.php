@@ -94,7 +94,7 @@ final class Assets {
 			'before'
 		);
 		if ( in_array( 'wp-i18n', $player['dependencies'], true ) ) {
-			wp_set_script_translations( self::PLAYER_HANDLE, self::TEXT_DOMAIN, VBFC_PLUGIN_DIR . 'languages' );
+			wp_set_script_translations( self::PLAYER_HANDLE, self::TEXT_DOMAIN );
 		}
 
 		// Player styles: index.css (vendor CSS imported by the entry) and
@@ -123,7 +123,7 @@ final class Assets {
 				$editor['version'],
 				true
 			);
-			wp_set_script_translations( self::EDITOR_HANDLE, self::TEXT_DOMAIN, VBFC_PLUGIN_DIR . 'languages' );
+			wp_set_script_translations( self::EDITOR_HANDLE, self::TEXT_DOMAIN );
 			if ( self::build_file_exists( 'editor/index.css' ) ) {
 				wp_register_style( self::EDITOR_HANDLE, self::build_url( 'editor/index.css' ), array( 'wp-components' ), $editor['version'] );
 			}
@@ -285,7 +285,13 @@ final class Assets {
 	}
 
 	/**
-	 * Preconnect to the Stream delivery host on the front end.
+	 * Preconnect to the Stream delivery host on front-end pages that show a
+	 * player (not site-wide: visitors' browsers only contact Cloudflare on
+	 * pages with a video).
+	 *
+	 * Block themes render the template before wp_head, so an enqueued player
+	 * script is reliable there; on classic themes the queried post's content
+	 * is checked for Stream embeds.
 	 *
 	 * @param array  $urls          URLs to print for the relation type.
 	 * @param string $relation_type Relation type.
@@ -293,6 +299,20 @@ final class Assets {
 	 */
 	public function resource_hints( $urls, $relation_type ) {
 		if ( 'preconnect' !== $relation_type || is_admin() || ! Status::has_credentials() ) {
+			return $urls;
+		}
+
+		$has_player = wp_script_is( self::PLAYER_HANDLE, 'enqueued' ) || wp_script_is( self::PLAYER_HANDLE, 'done' );
+		if ( ! $has_player && is_singular() ) {
+			$has_player = array() !== Access_Control::get_post_uids( (int) get_queried_object_id() );
+		}
+
+		/**
+		 * Filters whether to preconnect to the Cloudflare Stream host on this page.
+		 *
+		 * @param bool $preconnect Default: true when the page shows a player.
+		 */
+		if ( ! apply_filters( 'vbfc_preconnect', $has_player ) ) {
 			return $urls;
 		}
 		$urls   = (array) $urls;

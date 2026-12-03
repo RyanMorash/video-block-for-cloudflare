@@ -138,6 +138,19 @@ export default function CaptionsModal( {
 		[ uid, postId ]
 	);
 
+	// Signature of the last list reported through `onChange`, so polling only
+	// reports (and makes the editor reload its preview) when a track changes.
+	const lastSignature = useRef( null );
+
+	/**
+	 * Apply a caption list response.
+	 *
+	 * @param {*}              response Response of the list endpoint.
+	 * @param {boolean|string} notify   `true` to always call onChange,
+	 *                                  `'changed'` to call it only when the
+	 *                                  tracks changed, `false` never.
+	 * @return {Array} Normalized list.
+	 */
 	const applyList = useCallback(
 		( response, notify = true ) => {
 			const list = withSrc( normalizeCaptions( response ) );
@@ -145,7 +158,18 @@ export default function CaptionsModal( {
 				return list;
 			}
 			setCaptions( list );
-			if ( notify ) {
+			const signature = list
+				.map(
+					( caption ) =>
+						`${ caption.language }:${ caption.status || '' }:${
+							caption.generated ? 1 : 0
+						}`
+				)
+				.sort()
+				.join( '|' );
+			const changed = signature !== lastSignature.current;
+			lastSignature.current = signature;
+			if ( notify === true || ( notify === 'changed' && changed ) ) {
 				onChangeRef.current?.( list );
 			}
 			return list;
@@ -192,7 +216,7 @@ export default function CaptionsModal( {
 			return;
 		}
 		const timer = setInterval( () => {
-			refresh( true ).catch( () => {} );
+			refresh( 'changed' ).catch( () => {} );
 		}, POLL_INTERVAL );
 		return () => clearInterval( timer );
 	}, [ isGenerating, refresh ] );

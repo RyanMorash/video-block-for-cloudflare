@@ -139,6 +139,184 @@ class AccessControlTest extends VBFC_TestCase {
 		$this->assertFalse( Access_Control::can_view_uid( self::UID, $post ) );
 	}
 
+	public function test_revision_and_autosave_ids_do_not_grant_access() {
+		$this->private_video();
+		$post = $this->create_post_with( 'Nothing yet' );
+		// An autosave / revision holding a private video that was never published.
+		$revision = self::factory()->post->create(
+			array(
+				'post_type'    => 'revision',
+				'post_status'  => 'inherit',
+				'post_parent'  => $post,
+				'post_name'    => $post . '-autosave-v1',
+				'post_content' => self::block(),
+			)
+		);
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, $revision ) );
+		$this->login( 'subscriber' );
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, $revision ), 'read_post on a revision maps to the parent: must not be enough' );
+	}
+
+	public function test_revision_of_password_protected_post_does_not_bypass_password() {
+		$this->private_video();
+		$post     = $this->create_post_with( self::block(), array( 'post_password' => 'hunter2' ) );
+		$revision = self::factory()->post->create(
+			array(
+				'post_type'    => 'revision',
+				'post_status'  => 'inherit',
+				'post_parent'  => $post,
+				'post_content' => self::block(),
+			)
+		);
+		$this->login( 'subscriber' );
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, $revision ) );
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, $post ) );
+	}
+
+	public function test_contributor_draft_does_not_grant_access() {
+		$this->private_video();
+		$contributor = $this->login( 'contributor' );
+		$draft       = $this->create_post_with(
+			self::block(),
+			array(
+				'post_status' => 'draft',
+				'post_author' => $contributor,
+			)
+		);
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, $draft ), 'A contributor cannot authorise a private video by embedding it' );
+	}
+
+	public function test_untrusted_author_content_does_not_grant_access_until_approved() {
+		$this->private_video();
+		$subscriber = self::factory()->user->create( array( 'role' => 'subscriber' ) );
+		$post       = $this->create_post_with( self::block(), array( 'post_author' => $subscriber ) );
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, $post ), 'Front-end submissions cannot publish private videos' );
+
+		// An editor who edits (approves) the post makes it trusted.
+		update_post_meta( $post, '_edit_last', self::factory()->user->create( array( 'role' => 'editor' ) ) );
+		$this->assertTrue( Access_Control::can_view_uid( self::UID, $post ) );
+
+		// Sites can widen or narrow the trust model.
+		delete_post_meta( $post, '_edit_last' );
+		add_filter( 'vbfc_trust_post_content', '__return_true' );
+		$this->assertTrue( Access_Control::can_view_uid( self::UID, $post ) );
+	}
+
+	public function test_draft_requires_edit_rights() {
+		$this->private_video();
+		$draft = $this->create_post_with( self::block(), array( 'post_status' => 'draft' ) );
+		$this->login( 'subscriber' );
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, $draft ) );
+		$this->login( 'editor' );
+		$this->assertTrue( Access_Control::can_view_uid( self::UID, $draft ) );
+	}
+
+	public function test_render_time_grant_for_template_embeds() {
+		$this->private_video();
+		$post = $this->create_post_with( 'A page whose footer template part shows a private video.' );
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, $post ) );
+
+		Access_Control::record_rendered_uids( $post, self::UID );
+		$this->assertTrue( Access_Control::can_view_uid( self::UID, $post ), 'A trusted template render authorises the page' );
+
+		// No embedding post (e.g. a 404 template): site-wide grant.
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, 0 ) );
+		Access_Control::record_rendered_uids( 0, self::UID );
+		$this->assertTrue( Access_Control::can_view_uid( self::UID, 0 ) );
+
+		// Grants expire.
+		update_post_meta( $post, Access_Control::RENDER_META, array( self::UID => time() - Access_Control::RENDER_GRANT_TTL - 10 ) );
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, $post ) );
+
+		// The visibility of the page still applies.
+		$draft = $this->create_post_with( '', array( 'post_status' => 'draft' ) );
+		Access_Control::record_rendered_uids( $draft, self::UID );
+		$this->assertFalse( Access_Control::can_view_uid( self::UID, $draft ) );
+	}
+
+	public function test_post_content_render_is_not_a_trusted_context() {
+		$GLOBALS['_wp_current_template_content'] = '<!-- wp:template-part {"slug":"footer"} /-->';
+		$this->assertTrue( Access_Control::is_trusted_render_context() );
+
+		$inside = null;
+		add_filter(
+			'the_content',
+			static function ( $content ) use ( &$inside ) {
+				$inside = Access_Control::is_trusted_render_context();
+				return $content;
+			}
+		);
+		apply_filters( 'the_content', 'x' );
+		unset( $GLOBALS['_wp_current_template_content'] );
+
+		$this->assertFalse( $inside, 'Post content is user-authored: no render-time grants' );
+		$this->assertFalse( Access_Control::is_trusted_render_context(), 'Classic themes outside widget areas' );
+	}
+
+	public function test_published_template_part_grants_access() {
+		$this->private_video();
+		$part = self::factory()->post->create(
+			array(
+				'post_type'    => 'wp_template_part',
+				'post_status'  => 'publish',
+				'post_name'    => 'footer',
+				'post_content' => self::block(),
+			)
+		);
+		wp_set_post_terms( $part, array( get_stylesheet() ), 'wp_theme' );
+		$this->assertTrue( Access_Control::can_view_uid( self::UID, $part ) );
+	}
+
+	public function test_synced_pattern_edits_apply_without_clearing_every_user() {
+		$pattern = self::factory()->post->create(
+			array(
+				'post_type'    => 'wp_block',
+				'post_status'  => 'publish',
+				'post_content' => self::block(),
+			)
+		);
+		$post    = $this->create_post_with( '<!-- wp:block {"ref":' . $pattern . '} /-->' );
+		$this->assertContains( self::UID, Access_Control::get_post_uids( $post ) );
+
+		wp_update_post(
+			array(
+				'ID'           => $pattern,
+				'post_content' => 'No video any more',
+			)
+		);
+		$this->assertNotContains( self::UID, Access_Control::get_post_uids( $post ), 'Pattern refs are resolved at lookup time' );
+	}
+
+	public function test_saved_playlist_edits_apply_immediately() {
+		$this->require_classes( 'Playlists' );
+		$playlist = \VideoBlockForCloudflare\Playlists::save(
+			array(
+				'title'   => 'Mine',
+				'entries' => array( array( 'uid' => self::UID ) ),
+			)
+		);
+		$post     = $this->create_post_with( '<!-- wp:vbfc/playlist {"source":"index","playlistId":"' . $playlist['id'] . '"} /-->' );
+		$this->assertContains( self::UID, Access_Control::get_post_uids( $post ) );
+
+		\VideoBlockForCloudflare\Playlists::save(
+			array(
+				'id'      => $playlist['id'],
+				'entries' => array(),
+			)
+		);
+		$this->assertNotContains( self::UID, Access_Control::get_post_uids( $post ), 'A video removed from a saved playlist stops being authorised' );
+	}
+
+	public function test_get_post_uids_media_text_and_video_shortcode() {
+		$id      = $this->private_video();
+		$content = '<!-- wp:media-text {"mediaId":' . $id . ',"mediaType":"video"} --><div class="wp-block-media-text"></div><!-- /wp:media-text -->';
+		$post    = $this->create_post_with( $content );
+		$this->assertContains( self::UID, Access_Control::get_post_uids( $post ) );
+
+		$second = $this->create_post_with( '[video id="' . $id . '"]' );
+		$this->assertContains( self::UID, Access_Control::get_post_uids( $second ) );
+	}
+
 	public function test_unknown_uid_uses_site_default() {
 		$unknown = 'ee11bb22cc33dd44ee55ff6677889900';
 		$this->configure( array( 'private_for_site' => false ) );
@@ -249,6 +427,47 @@ class AccessControlTest extends VBFC_TestCase {
 		$this->private_video();
 		$this->login( 'author' );
 		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/token', array( 'uid' => self::UID ) ) );
+	}
+
+	public function test_token_for_unknown_uid_requires_admin() {
+		$this->require_classes( 'Rest\Token_Controller' );
+		$this->install_signing_key();
+		$this->configure( array( 'private_for_site' => true ) );
+		$unknown = 'ee11bb22cc33dd44ee55ff6677889900';
+
+		// Videos outside this site's library (shared account) are hidden from non-admins.
+		$this->login( 'author' );
+		$this->assertErrorStatus( 404, $this->rest( 'POST', '/vbfc/v1/token', array( 'uid' => $unknown ) ), 'vbfc_not_found' );
+
+		$this->login( 'administrator' );
+		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/token', array( 'uid' => $unknown ) ) );
+	}
+
+	public function test_token_denied_for_revision_id() {
+		$this->require_classes( 'Rest\Token_Controller' );
+		$this->install_signing_key();
+		$this->private_video();
+		$post     = $this->create_post_with( 'Published without the video' );
+		$revision = self::factory()->post->create(
+			array(
+				'post_type'    => 'revision',
+				'post_status'  => 'inherit',
+				'post_parent'  => $post,
+				'post_content' => self::block(),
+			)
+		);
+		$this->login( 'subscriber' );
+		$this->assertErrorStatus(
+			403,
+			$this->rest(
+				'POST',
+				'/vbfc/v1/token',
+				array(
+					'uid'     => self::UID,
+					'post_id' => $revision,
+				)
+			)
+		);
 	}
 
 	public function test_token_rejects_invalid_uid() {

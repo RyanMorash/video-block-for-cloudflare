@@ -163,7 +163,8 @@ class AttachmentSyncTest extends VBFC_TestCase {
 		$this->login( 'editor' );
 		CF_Mock::reset();
 		apply_filters( 'heartbeat_received', array(), array( 'vbfc_processing' => $ids ), 'upload' );
-		$this->assertLessThanOrEqual( 20, CF_Mock::count( 'GET' ), 'At most 20 attachments per heartbeat' );
+		$this->assertLessThanOrEqual( 20, CF_Mock::count( 'GET', '#^/stream/[a-f0-9]{32}$#' ), 'At most 20 attachments per heartbeat' );
+		$this->assertLessThanOrEqual( 20, CF_Mock::count( 'GET', '#^/stream/[a-f0-9]{32}/captions$#' ), 'Captions are listed at most once per attachment' );
 
 		$this->login( 'subscriber' );
 		CF_Mock::reset();
@@ -258,5 +259,143 @@ class AttachmentSyncTest extends VBFC_TestCase {
 		);
 		$this->on_ready( $id );
 		$this->assertSame( array( $id, CF_Mock::UID_READY ), $seen );
+	}
+
+	/**
+	 * A Cloudflare rate-limit error body.
+	 *
+	 * @return array
+	 */
+	private static function rate_limited() {
+		return array(
+			'success' => false,
+			'errors'  => array(
+				array(
+					'code'    => 10429,
+					'message' => 'Rate limited',
+				),
+			),
+		);
+	}
+
+	public function test_on_ready_retries_failed_side_effects() {
+		$id = $this->processing_attachment( array( 'privacy' => Privacy::PRIVATE ) );
+		update_post_meta( $id, '_vbfc_require_signed', false );
+		CF_Mock::respond( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#', 429, self::rate_limited(), array( 'Retry-After' => '120' ) );
+
+		$this->on_ready( $id );
+		$this->assertSame( '', (string) get_post_meta( $id, '_vbfc_ready_uid', true ), 'A temporary failure is not marked as handled' );
+		$this->assertNotFalse( wp_next_scheduled( Attachment_Sync::RETRY_READY_HOOK, array( $id ) ) );
+		$this->assertFalse( (bool) get_post_meta( $id, '_vbfc_require_signed', true ) );
+
+		// The retry succeeds once Cloudflare accepts requests again.
+		CF_Mock::reset();
+		update_post_meta( $id, '_vbfc_status', 'ready' );
+		do_action( Attachment_Sync::RETRY_READY_HOOK, $id );
+		$update = CF_Mock::last_request( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#' );
+		$this->assertNotNull( $update );
+		$this->assertTrue( $update['json']['requireSignedURLs'] );
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_ready_uid', true ) );
+	}
+
+	public function test_on_ready_caches_captions_and_polls_pending_ones() {
+		$id = $this->processing_attachment();
+		$this->on_ready( $id );
+		$languages = wp_list_pluck( (array) get_post_meta( $id, '_vbfc_captions', true ), 'language' );
+		$this->assertContains( 'en', $languages, 'Captions that already exist on Stream are cached' );
+		$this->assertTrue( metadata_exists( 'post', $id, '_vbfc_captions_pending' ), 'The fixture has a caption still in progress' );
+		$this->assertNotFalse( wp_next_scheduled( 'vbfc_poll_processing' ) );
+
+		CF_Mock::reset();
+		CF_Mock::respond(
+			'GET',
+			'#^/stream/' . CF_Mock::UID_READY . '/captions$#',
+			200,
+			array(
+				'success' => true,
+				'errors'  => array(),
+				'result'  => array(
+					array(
+						'language'  => 'de',
+						'label'     => 'Deutsch',
+						'generated' => true,
+						'status'    => 'ready',
+					),
+				),
+			)
+		);
+		Attachment_Sync::poll_processing();
+		$this->assertFalse( metadata_exists( 'post', $id, '_vbfc_captions_pending' ) );
+		$this->assertSame( 'ready', get_post_meta( $id, '_vbfc_captions', true )[0]['status'] );
+	}
+
+	public function test_processing_ids_rotate_by_last_sync() {
+		$first  = $this->create_stream_attachment( CF_Mock::UID_PROCESSING, array(), CF_Mock::video( CF_Mock::UID_PROCESSING, 'processing' ) );
+		$second = $this->create_stream_attachment( CF_Mock::UID_CLIP, array(), CF_Mock::video( CF_Mock::UID_CLIP, 'processing' ) );
+		update_post_meta( $first, '_vbfc_synced_at', time() );
+		update_post_meta( $second, '_vbfc_synced_at', time() - 600 );
+		$this->assertSame( array( $second ), Attachment_Sync::processing_ids( 1 ), 'Least recently synced first' );
+
+		update_post_meta( $second, '_vbfc_synced_at', time() + 10 );
+		$this->assertSame( array( $first ), Attachment_Sync::processing_ids( 1 ) );
+	}
+
+	public function test_poll_backs_off_when_every_sync_fails() {
+		$id = $this->create_stream_attachment( CF_Mock::UID_PROCESSING, array(), CF_Mock::video( CF_Mock::UID_PROCESSING, 'processing' ) );
+		update_post_meta( $id, '_vbfc_synced_at', 0 );
+		wp_clear_scheduled_hook( 'vbfc_poll_processing' );
+		CF_Mock::reset();
+		CF_Mock::respond( 'GET', '#^/stream/' . CF_Mock::UID_PROCESSING . '$#', 503, self::rate_limited() );
+
+		Attachment_Sync::poll_processing();
+		$next = wp_next_scheduled( 'vbfc_poll_processing' );
+		$this->assertNotFalse( $next );
+		$this->assertGreaterThanOrEqual( time() + 100, $next, 'Failing polls back off instead of retrying every minute' );
+		$this->assertGreaterThan( 0, (int) get_post_meta( $id, '_vbfc_synced_at', true ), 'A failed item moves to the back of the queue' );
+	}
+
+	public function test_processing_timeout_applies_to_every_state() {
+		$id = $this->create_stream_attachment( CF_Mock::UID_PROCESSING, array(), CF_Mock::video( CF_Mock::UID_PROCESSING, 'processing' ) );
+		update_post_meta( $id, '_vbfc_synced_at', 0 );
+		update_post_meta(
+			$id,
+			'_vbfc_processing_since',
+			array(
+				'uid'  => CF_Mock::UID_PROCESSING,
+				'time' => time() - 3 * DAY_IN_SECONDS,
+			)
+		);
+		CF_Mock::reset();
+		CF_Mock::set_video( CF_Mock::UID_PROCESSING, 'processing' );
+		Attachment_Sync::poll_processing();
+		$this->assertSame( 'error', get_post_meta( $id, '_vbfc_status', true ) );
+		$this->assertSame( 'ERR_TIMEOUT', get_post_meta( $id, '_vbfc_error', true ) );
+	}
+
+	public function test_site_default_privacy_change_reconciles_existing_videos() {
+		$id = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'privacy' => Privacy::SITE_DEFAULT ) );
+		$this->assertFalse( (bool) get_post_meta( $id, '_vbfc_require_signed', true ) );
+		wp_clear_scheduled_hook( Attachment_Sync::RECONCILE_HOOK );
+		CF_Mock::reset();
+
+		$this->configure( array( 'private_for_site' => true ) );
+		$this->assertNotFalse( wp_next_scheduled( Attachment_Sync::RECONCILE_HOOK ), 'Turning on site-wide privacy schedules the reconcile job' );
+		$this->assertTrue( Attachment_Sync::privacy_reconcile_state()['running'] );
+
+		do_action( Attachment_Sync::RECONCILE_HOOK );
+		$update = CF_Mock::last_request( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#' );
+		$this->assertNotNull( $update );
+		$this->assertTrue( $update['json']['requireSignedURLs'] );
+		$this->assertTrue( (bool) get_post_meta( $id, '_vbfc_require_signed', true ) );
+		$this->assertFalse( Attachment_Sync::privacy_reconcile_state()['running'] );
+		$this->assertSame( 1, Attachment_Sync::privacy_reconcile_state()['updated'] );
+	}
+
+	public function test_private_site_reconciles_existing_videos() {
+		$this->create_stream_attachment( CF_Mock::UID_READY, array( 'privacy' => Privacy::SITE_DEFAULT ) );
+		wp_clear_scheduled_hook( Attachment_Sync::RECONCILE_HOOK );
+		update_option( 'blog_public', '-1' );
+		$this->assertNotFalse( wp_next_scheduled( Attachment_Sync::RECONCILE_HOOK ) );
+		update_option( 'blog_public', '1' );
 	}
 }

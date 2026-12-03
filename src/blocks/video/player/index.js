@@ -93,56 +93,49 @@ export default function EditorPlayer( {
 				'--vbfc-played': attributes.seekbarPlayedColor || undefined,
 			} }
 		>
-			{ canResize ? (
-				<ResizableBox
-					className="vbfc-block-player__resizable"
-					size={ { width, height: 'auto' } }
-					minWidth={ 200 }
-					maxWidth="100%"
-					enable={ {
-						top: false,
-						right: true,
-						bottom: false,
-						left: false,
-						topRight: false,
-						bottomRight: false,
-						bottomLeft: false,
-						topLeft: false,
-					} }
-					showHandle={ isSelected }
-					style={
-						align === 'center' ? { margin: '0 auto' } : undefined
+			{ /*
+			 * Always render the ResizableBox (only its handle is toggled) so the
+			 * preview player keeps the same parent element and is not torn down
+			 * and rebuilt whenever the block is selected, deselected or aligned.
+			 */ }
+			<ResizableBox
+				className={ `vbfc-block-player__resizable${
+					canResize ? ' is-resizable' : ''
+				}` }
+				size={ { width, height: 'auto' } }
+				minWidth={ canResize ? 200 : undefined }
+				maxWidth="100%"
+				enable={ {
+					top: false,
+					right: canResize,
+					bottom: false,
+					left: false,
+					topRight: false,
+					bottomRight: false,
+					bottomLeft: false,
+					topLeft: false,
+				} }
+				showHandle={ canResize }
+				style={ align === 'center' ? { margin: '0 auto' } : undefined }
+				onResizeStart={ () => setIsResizing( true ) }
+				onResizeStop={ ( event, direction, element ) => {
+					setIsResizing( false );
+					const parentWidth =
+						element?.parentElement?.offsetWidth || 0;
+					const newWidth = element?.offsetWidth || 0;
+					if ( ! newWidth ) {
+						return;
 					}
-					onResizeStart={ () => setIsResizing( true ) }
-					onResizeStop={ ( event, direction, element ) => {
-						setIsResizing( false );
-						const parentWidth =
-							element?.parentElement?.offsetWidth || 0;
-						const newWidth = element?.offsetWidth || 0;
-						if ( ! newWidth ) {
-							return;
-						}
-						setAttributes( {
-							maxWidth:
-								parentWidth && newWidth >= parentWidth - 1
-									? '100%'
-									: `${ newWidth }px`,
-						} );
-					} }
-				>
-					{ player }
-				</ResizableBox>
-			) : (
-				<div
-					className="vbfc-block-player__sized"
-					style={ {
-						maxWidth: width,
-						margin: align === 'center' ? '0 auto' : undefined,
-					} }
-				>
-					{ player }
-				</div>
-			) }
+					setAttributes( {
+						maxWidth:
+							parentWidth && newWidth >= parentWidth - 1
+								? '100%'
+								: `${ newWidth }px`,
+					} );
+				} }
+			>
+				{ player }
+			</ResizableBox>
 
 			{ showCaption &&
 				( ! RichText.isEmpty( caption ) || isSelected ) && (

@@ -59,23 +59,41 @@ export default function PreviewPlayer( { video } ) {
 
 		( async () => {
 			try {
-				let hls = video.hls;
+				const hls = video.hls;
 				let poster = video.poster;
-				if ( video.is_private || ! hls ) {
-					const token = await getPlaybackToken( video.uid, 0 );
-					hls = token.hls;
-					poster = token.poster || token.thumbnail || poster;
+				const tokenized = !! ( video.is_private || ! hls );
+				let prefetched = null;
+				if ( tokenized ) {
+					// Fetch the first token here so failures surface in the
+					// preview overlay and the poster is known up front.
+					prefetched = await getPlaybackToken( video.uid, 0 );
+					poster =
+						prefetched.poster || prefetched.thumbnail || poster;
 				}
 				if ( cancelled ) {
 					return;
 				}
+				// Signed tokens expire (token_ttl). Let createPlayer own the
+				// token so its refresh-on-error path re-signs the stream when
+				// a long-open details page hits an expired manifest/segment.
+				// The first request reuses the prefetched token; later ones
+				// (refreshes) fetch a fresh token.
+				const fetchToken = ( uid ) => {
+					if ( prefetched ) {
+						const data = prefetched;
+						prefetched = null;
+						return Promise.resolve( data );
+					}
+					return getPlaybackToken( uid, 0 );
+				};
 				const config = {
 					uid: video.uid,
 					postId: 0,
-					needsToken: false,
-					sources: hls
-						? [ { src: hls, type: 'application/x-mpegURL' } ]
-						: [],
+					needsToken: tokenized,
+					sources:
+						! tokenized && hls
+							? [ { src: hls, type: 'application/x-mpegURL' } ]
+							: [],
 					poster: poster || '',
 					title: video.title || '',
 					description: video.description || '',
@@ -101,7 +119,13 @@ export default function PreviewPlayer( { video } ) {
 					i18n: {},
 				};
 				player = await Promise.resolve(
-					createPlayer( mount, config, { doc: document } )
+					createPlayer(
+						mount,
+						config,
+						tokenized
+							? { doc: document, fetchToken }
+							: { doc: document }
+					)
 				);
 				if ( cancelled ) {
 					disposePlayer( player );

@@ -122,6 +122,23 @@ class UploaderTest extends VBFC_TestCase {
 		$this->assertIsArray( Uploader::promote( $id ) );
 	}
 
+	public function test_promote_mutex_is_shared_and_refreshed() {
+		$this->login();
+		add_filter( 'vbfc_use_copy_upload', '__return_true' );
+		$id = $this->create_local_video();
+
+		// Another request holds a fresh lock.
+		add_option( 'vbfc_lock_promote_' . $id, (string) time(), '', false );
+		$this->assertInstanceOf( 'WP_Error', Uploader::promote( $id ) );
+		$this->assertSame( 0, CF_Mock::count( 'POST' ) );
+
+		// A crashed upload's lock expires; a running upload keeps refreshing it.
+		update_option( 'vbfc_lock_promote_' . $id, (string) ( time() - 11 * MINUTE_IN_SECONDS ), false );
+		$this->assertIsArray( Uploader::promote( $id ) );
+		wp_cache_delete( 'vbfc_lock_promote_' . $id, 'options' );
+		$this->assertFalse( get_option( 'vbfc_lock_promote_' . $id ), 'The lock is released after the upload' );
+	}
+
 	public function test_promote_private_video() {
 		$this->login();
 		add_filter( 'vbfc_use_copy_upload', '__return_true' );

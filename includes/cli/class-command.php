@@ -410,7 +410,8 @@ final class Command {
 	}
 
 	/**
-	 * Syncs attachments from Cloudflare Stream.
+	 * Syncs attachments from Cloudflare Stream: refreshes status and captions,
+	 * and pushes the effective privacy (requireSignedURLs) when it differs.
 	 *
 	 * ## OPTIONS
 	 *
@@ -453,6 +454,16 @@ final class Command {
 		$failed   = 0;
 		foreach ( $ids as $id ) {
 			$result = Attachment::sync( (int) $id );
+			if ( ! is_wp_error( $result ) ) {
+				$result = Attachment_Sync::reconcile_privacy_for( (int) $id );
+			}
+			if ( ! is_wp_error( $result ) && 'ready' === (string) get_post_meta( (int) $id, '_vbfc_status', true ) ) {
+				try {
+					Attachment_Sync::refresh_captions( (int) $id );
+				} catch ( Api_Exception $e ) {
+					$result = $e->to_wp_error();
+				}
+			}
 			if ( is_wp_error( $result ) ) {
 				++$failed;
 				WP_CLI::warning( sprintf( 'Attachment %d: %s', $id, $result->get_error_message() ) );

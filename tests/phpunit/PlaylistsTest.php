@@ -156,6 +156,43 @@ class PlaylistsTest extends VBFC_TestCase {
 		$this->assertNotNull( Playlists::get( $saved['id'] ) );
 	}
 
+	public function test_rest_cannot_change_other_users_playlists() {
+		$owner = $this->login( 'author' );
+		$id    = $this->rest( 'POST', '/vbfc/v1/playlists', array( 'title' => 'Mine' ) )->get_data()['id'];
+		$this->assertSame( $owner, Playlists::get( $id )['author'] );
+
+		$this->login( 'author' );
+		$this->assertForbidden( $this->rest( 'POST', '/vbfc/v1/playlists/' . $id, array( 'title' => 'Hijacked' ) ) );
+		$this->assertForbidden( $this->rest( 'DELETE', '/vbfc/v1/playlists/' . $id ) );
+		$this->assertSame( 'Mine', Playlists::get( $id )['title'] );
+
+		$this->login( 'editor' );
+		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/playlists/' . $id, array( 'title' => 'Edited' ) ) );
+	}
+
+	public function test_rest_rejects_private_videos_the_user_cannot_edit() {
+		$owner = self::factory()->user->create( array( 'role' => 'editor' ) );
+		$this->create_stream_attachment(
+			CF_Mock::UID_READY,
+			array(
+				'privacy' => \VideoBlockForCloudflare\Privacy::PRIVATE,
+				'author'  => $owner,
+			)
+		);
+		$this->login( 'author' );
+		$this->assertErrorStatus(
+			403,
+			$this->rest(
+				'POST',
+				'/vbfc/v1/playlists',
+				array(
+					'title'   => 'Leak',
+					'entries' => array( array( 'uid' => CF_Mock::UID_READY ) ),
+				)
+			)
+		);
+	}
+
 	/* ----- render ----- */
 
 	public function test_render_block_own_entries() {

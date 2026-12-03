@@ -100,7 +100,6 @@ final class Plugin {
 		}
 		$this->initialized = true;
 
-		add_action( 'init', array( $this, 'load_textdomain' ), 1 );
 		add_action( 'init', array( $this, 'maybe_upgrade' ), 2 );
 
 		// Rebuild the client when credentials change.
@@ -192,15 +191,6 @@ final class Plugin {
 	 */
 	public function reset_client(): void {
 		$this->client = null;
-	}
-
-	/**
-	 * Load translations.
-	 *
-	 * @return void
-	 */
-	public function load_textdomain(): void {
-		load_plugin_textdomain( 'video-block-for-cloudflare', false, dirname( plugin_basename( VBFC_PLUGIN_FILE ) ) . '/languages' );
 	}
 
 	/**

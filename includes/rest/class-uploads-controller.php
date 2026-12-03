@@ -92,19 +92,24 @@ final class Uploads_Controller {
 					'callback'            => array( $this, 'direct' ),
 					'permission_callback' => array( $this, 'can_upload' ),
 					'args'                => array(
-						'name'    => array(
+						'name'     => array(
 							'type'     => 'string',
 							'required' => true,
 						),
-						'size'    => array(
+						'size'     => array(
 							'type'    => 'integer',
 							'minimum' => 0,
 						),
-						'privacy' => array(
+						'duration' => array(
+							'description' => __( 'Video duration in seconds read by the browser; sizes the Stream storage reservation.', 'video-block-for-cloudflare' ),
+							'type'        => 'number',
+							'minimum'     => 0,
+						),
+						'privacy'  => array(
 							'type' => 'integer',
 							'enum' => array( Privacy::PUBLIC, Privacy::PRIVATE, Privacy::SITE_DEFAULT ),
 						),
-						'post_id' => array(
+						'post_id'  => array(
 							'type'    => 'integer',
 							'minimum' => 0,
 						),
@@ -122,11 +127,16 @@ final class Uploads_Controller {
 					'callback'            => array( $this, 'tus' ),
 					'permission_callback' => array( $this, 'can_upload' ),
 					'args'                => array(
-						'privacy' => array(
+						'duration' => array(
+							'description' => __( 'Video duration in seconds read by the browser; sizes the Stream storage reservation.', 'video-block-for-cloudflare' ),
+							'type'        => 'number',
+							'minimum'     => 0,
+						),
+						'privacy'  => array(
 							'type' => 'integer',
 							'enum' => array( Privacy::PUBLIC, Privacy::PRIVATE, Privacy::SITE_DEFAULT ),
 						),
-						'post_id' => array(
+						'post_id'  => array(
 							'type'    => 'integer',
 							'minimum' => 0,
 						),
@@ -244,7 +254,7 @@ final class Uploads_Controller {
 				'name'    => $title,
 			)
 		);
-		$args['maxDurationSeconds'] = Uploader::MAX_DURATION_SECONDS;
+		$args['maxDurationSeconds'] = Uploader::max_duration_for( $size, (float) $request['duration'], 'direct' );
 		$args['meta']['filename']   = sanitize_file_name( wp_basename( $name ) );
 
 		try {
@@ -454,7 +464,7 @@ final class Uploads_Controller {
 
 		$metadata = array(
 			'name'               => $title,
-			'maxdurationseconds' => (string) Uploader::MAX_DURATION_SECONDS,
+			'maxdurationseconds' => (string) Uploader::max_duration_for( $length, (float) $request['duration'], 'tus' ),
 		);
 		if ( '' !== $filename ) {
 			$metadata['filename'] = $filename;

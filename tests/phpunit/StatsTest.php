@@ -28,9 +28,11 @@ class StatsTest extends VBFC_TestCase {
 		$this->assertTrue( $data['available'] );
 		$this->assertEquals( 7, $data['period'] );
 		// Fixture (7 days, moved by CF_Mock into the requested window): UID_READY 40..70 minutes/day (385)
-		// + UID_PROCESSING 52 = 437 minutes; 105 + 24 = 129 views.
+		// + UID_PROCESSING 52 = 437 minutes. Views are not reported: the playback
+		// events dataset is fed by the Stream iframe player, not video.js.
 		$this->assertEqualsWithDelta( 437, $data['totals']['minutes_viewed'], 0.01 );
-		$this->assertEquals( 129, $data['totals']['views'] );
+		$this->assertFalse( $data['has_views'] );
+		$this->assertEquals( 0, $data['totals']['views'] );
 
 		$this->assertNotEmpty( $data['by_day'] );
 		foreach ( $data['by_day'] as $day ) {
@@ -44,7 +46,7 @@ class StatsTest extends VBFC_TestCase {
 		$this->assertSame( $id, (int) $top[0]['attachment_id'] );
 		$this->assertSame( 'Sunrise', $top[0]['title'] );
 		$this->assertEqualsWithDelta( 385, $top[0]['minutes'], 0.01 );
-		$this->assertEquals( 105, $top[0]['views'] );
+		$this->assertEquals( 0, $top[0]['views'] );
 		$this->assertEqualsWithDelta( 52, $top[1]['minutes'], 0.01 );
 		$this->assertEqualsWithDelta( $data['totals']['minutes_viewed'], array_sum( wp_list_pluck( $data['by_day'], 'minutes' ) ), 0.01 );
 		$this->assertEquals( $data['totals']['views'], array_sum( wp_list_pluck( $data['by_day'], 'views' ) ) );
@@ -53,6 +55,8 @@ class StatsTest extends VBFC_TestCase {
 		$request = CF_Mock::last_request( 'POST', '#^/graphql$#' );
 		$this->assertNotNull( $request );
 		$this->assertStringContainsString( 'streamMinutesViewedAdaptiveGroups', $request['json']['query'] );
+		$this->assertStringNotContainsString( 'videoPlaybackEventsAdaptiveGroups', $request['json']['query'] );
+		$this->assertSame( 1, CF_Mock::count( 'POST', '#^/graphql$#' ), 'One query per cache miss' );
 		$this->assertStringContainsString( CF_Mock::ACCOUNT_ID, wp_json_encode( $request['json']['variables'] ) );
 	}
 

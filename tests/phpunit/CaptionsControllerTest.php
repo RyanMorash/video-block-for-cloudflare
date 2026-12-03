@@ -120,6 +120,7 @@ class CaptionsControllerTest extends VBFC_TestCase {
 	public function test_caption_routes_require_edit_post() {
 		$owner = $this->login( 'author' );
 		$id    = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'author' => $owner ) );
+		CF_Mock::reset(); // Creating a ready attachment caches its caption list.
 		$this->login( 'author' );
 		$this->assertForbidden( $this->rest( 'GET', '/vbfc/v1/videos/' . $id . '/captions' ) );
 		$this->assertForbidden( $this->rest( 'POST', '/vbfc/v1/videos/' . $id . '/captions/en', array( 'vtt' => "WEBVTT\n" ) ) );
@@ -140,6 +141,22 @@ class CaptionsControllerTest extends VBFC_TestCase {
 		$this->assertSame( 1, CF_Mock::count( 'GET', '#/captions/en/vtt$#' ) );
 
 		// Cached for 12 hours.
+		$this->rest( 'GET', '/vbfc/v1/captions/' . CF_Mock::UID_READY . '/en.vtt' );
+		$this->assertSame( 1, CF_Mock::count( 'GET', '#/captions/en/vtt$#' ) );
+	}
+
+	public function test_public_vtt_only_serves_known_languages() {
+		$this->create_stream_attachment( CF_Mock::UID_READY, array( 'privacy' => Privacy::PUBLIC ) );
+		CF_Mock::reset();
+		foreach ( array( 'aa', 'ab', 'zz-0001', 'de' ) as $lang ) {
+			// Unknown languages, and 'de' which is still being generated.
+			$this->assertErrorStatus( 404, $this->rest( 'GET', '/vbfc/v1/captions/' . CF_Mock::UID_READY . '/' . $lang . '.vtt' ) );
+		}
+		$this->assertSame( 0, CF_Mock::count(), 'Unknown languages never cost a Cloudflare API request' );
+
+		// Failures are cached briefly.
+		CF_Mock::respond( 'GET', '#/captions/en/vtt$#', 500, array( 'success' => false ) );
+		$this->rest( 'GET', '/vbfc/v1/captions/' . CF_Mock::UID_READY . '/en.vtt' );
 		$this->rest( 'GET', '/vbfc/v1/captions/' . CF_Mock::UID_READY . '/en.vtt' );
 		$this->assertSame( 1, CF_Mock::count( 'GET', '#/captions/en/vtt$#' ) );
 	}

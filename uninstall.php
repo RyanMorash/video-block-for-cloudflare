@@ -23,6 +23,9 @@ function vbfc_uninstall_site() {
 		'vbfc_signing_key',
 		'vbfc_webhook_secret',
 		'vbfc_playlist_index',
+		'vbfc_rendered_uids',
+		'vbfc_privacy_reconcile',
+		'vbfc_poll_backoff',
 	);
 	foreach ( $options as $option ) {
 		delete_option( $option );
@@ -49,12 +52,20 @@ function vbfc_uninstall_site() {
 	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
 	$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $like_timeout ) );
 
-	foreach ( array( 'vbfc_daily', 'vbfc_poll_processing', 'vbfc_promote_attachment' ) as $hook ) {
+	// Promote mutexes.
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching
+	$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name LIKE %s", $wpdb->esc_like( 'vbfc_lock_' ) . '%' ) );
+
+	$hooks = array( 'vbfc_daily', 'vbfc_poll_processing', 'vbfc_promote_attachment', 'vbfc_retry_ready', 'vbfc_reconcile_privacy', 'vbfc_push_attachment_meta', 'vbfc_warm_playlist_cache' );
+	foreach ( $hooks as $hook ) {
 		wp_clear_scheduled_hook( $hook );
+		if ( function_exists( 'wp_unschedule_hook' ) ) {
+			wp_unschedule_hook( $hook );
+		}
 	}
-	if ( function_exists( 'wp_unschedule_hook' ) ) {
-		wp_unschedule_hook( 'vbfc_promote_attachment' );
-	}
+
+	// Render-time playback grants.
+	delete_post_meta_by_key( '_vbfc_rendered_uids' );
 
 	if ( function_exists( 'wp_cache_flush_group' ) && ( ! function_exists( 'wp_cache_supports' ) || wp_cache_supports( 'flush_group' ) ) ) {
 		wp_cache_flush_group( 'vbfc' );

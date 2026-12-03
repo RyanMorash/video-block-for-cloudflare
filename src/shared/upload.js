@@ -17,6 +17,12 @@
  *    and `onBeforeRequest` guards against it reaching any other origin).
  * 4. On success we notify `vbfc/v1/uploads/{id}/complete`.
  *
+ * Resuming works within the page session (pause/resume and automatic retries
+ * reuse the in-memory upload URL). Upload URLs are deliberately not persisted
+ * for cross-reload resumption: the creation request also creates a pending
+ * attachment that a later session could not reliably recover, and the one-time
+ * Cloudflare URLs would otherwise pile up in localStorage.
+ *
  * Portions adapted from Jetpack VideoPress (GPL-2.0-or-later).
  */
 
@@ -147,15 +153,16 @@ class FetchResponse {
  */
 class ApiFetchRequest {
 	/**
-	 * @param {string} method HTTP method.
-	 * @param {string} url    Absolute URL tus thinks it is calling.
-	 * @param {string} path   REST path for apiFetch.
+	 * @param {string} method    HTTP method.
+	 * @param {string} url       Absolute URL tus thinks it is calling.
+	 * @param {string} path      REST path for apiFetch.
+	 * @param {string} uploadKey Client key identifying this upload (stable across retries).
 	 */
-	constructor( method, url, path ) {
+	constructor( method, url, path, uploadKey = '' ) {
 		this._method = method;
 		this._url = url;
 		this._path = path;
-		this._headers = {};
+		this._headers = uploadKey ? { 'X-VBFC-Upload-Key': uploadKey } : {};
 		this._controller =
 			typeof AbortController !== 'undefined'
 				? new AbortController()
@@ -256,18 +263,25 @@ class ApiFetchRequest {
  */
 class ProxyHttpStack {
 	/**
-	 * @param {string} endpoint Creation endpoint URL.
-	 * @param {string} path     REST path for apiFetch.
+	 * @param {string} endpoint  Creation endpoint URL.
+	 * @param {string} path      REST path for apiFetch.
+	 * @param {string} uploadKey Client key identifying this upload.
 	 */
-	constructor( endpoint, path ) {
+	constructor( endpoint, path, uploadKey = '' ) {
 		this._endpoint = endpoint;
 		this._path = path;
+		this._uploadKey = uploadKey;
 		this._fallback = new DefaultHttpStack();
 	}
 
 	createRequest( method, url ) {
 		if ( url === this._endpoint && method === 'POST' ) {
-			return new ApiFetchRequest( method, url, this._path );
+			return new ApiFetchRequest(
+				method,
+				url,
+				this._path,
+				this._uploadKey
+			);
 		}
 		return this._fallback.createRequest( method, url );
 	}
@@ -275,6 +289,28 @@ class ProxyHttpStack {
 	getName() {
 		return 'VbfcProxyHttpStack';
 	}
+}
+
+/**
+ * Random key sent with every creation request of one upload (including
+ * retries and re-creations), so the server can recognise a repeated request
+ * whose first attempt already created the video.
+ *
+ * @return {string} Key.
+ */
+function createUploadKey() {
+	const c = typeof window !== 'undefined' ? window.crypto : undefined;
+	if ( c && typeof c.randomUUID === 'function' ) {
+		return c.randomUUID();
+	}
+	if ( c && typeof c.getRandomValues === 'function' ) {
+		return Array.from( c.getRandomValues( new Uint8Array( 16 ) ), ( b ) =>
+			b.toString( 16 ).padStart( 2, '0' )
+		).join( '' );
+	}
+	return `${ Date.now().toString( 36 ) }-${ Math.random()
+		.toString( 36 )
+		.slice( 2 ) }`;
 }
 
 /**
@@ -347,7 +383,7 @@ function normalizeTusError( error ) {
  * @param {Function}    [options.onResume]      Called when resumed.
  * @param {AbortSignal} [options.signal]        Abort signal.
  * @param {boolean}     [options.deleteOnAbort] Delete the pending attachment on abort (default true).
- * @return {{uid: string, attachmentId: number, paused: boolean, pause: Function, resume: Function, abort: Function, promise: Promise<{uid: string, attachmentId: number, video: Object|null}>}} Upload handle.
+ * @return {{uid: string, attachmentId: number, created: boolean, paused: boolean, pause: Function, resume: Function, abort: Function, promise: Promise<{uid: string, attachmentId: number, video: Object|null}>}} Upload handle.
  */
 export function uploadVideo( file, options = {} ) {
 	const {
@@ -365,6 +401,8 @@ export function uploadVideo( file, options = {} ) {
 		uid: '',
 		attachmentId: 0,
 		paused: false,
+		// Whether the transfer was actually stopped (tus aborted) for a pause.
+		halted: false,
 		aborted: false,
 		finished: false,
 		created: false,
@@ -384,6 +422,10 @@ export function uploadVideo( file, options = {} ) {
 		},
 		get attachmentId() {
 			return state.attachmentId;
+		},
+		/** Whether the server created the video (Pause is effective from then on). */
+		get created() {
+			return state.created;
 		},
 		get paused() {
 			return state.paused;
@@ -585,16 +627,26 @@ export function uploadVideo( file, options = {} ) {
 	const endpoint = joinRestUrl( getRestRoot(), TUS_PATH, query );
 	const apiPath = `/${ TUS_PATH }${ query ? `?${ query }` : '' }`;
 
+	const haltForPause = () => {
+		if ( state.halted ) {
+			return;
+		}
+		state.halted = true;
+		upload.abort( false ).catch( () => {} );
+	};
+
 	const upload = new Upload( file, {
 		endpoint,
-		httpStack: new ProxyHttpStack( endpoint, apiPath ),
+		httpStack: new ProxyHttpStack( endpoint, apiPath, createUploadKey() ),
 		chunkSize: TUS_CHUNK_SIZE,
 		metadata: {
 			name: file.name,
 			filename: file.name,
 			filetype: file.type || 'application/octet-stream',
 		},
-		removeFingerprintOnSuccess: true,
+		// Nothing ever resumes from stored fingerprints (see the file header),
+		// so do not write the one-time upload URLs to localStorage at all.
+		storeFingerprintForResuming: false,
 		retryDelays: [ 0, 1000, 3000, 5000, 10000 ],
 		onBeforeRequest( req ) {
 			// Never leak the WordPress nonce to the Cloudflare upload host.
@@ -636,6 +688,13 @@ export function uploadVideo( file, options = {} ) {
 			}
 			setCreated( uid, attachmentId );
 		},
+		onUploadUrlAvailable() {
+			// A pause requested while the creation request was in flight is
+			// applied now, before the first PATCH (see handle.pause).
+			if ( state.paused && ! state.aborted ) {
+				haltForPause();
+			}
+		},
 		onProgress( bytesUploaded, bytesTotal ) {
 			reportProgress( bytesUploaded, bytesTotal );
 		},
@@ -654,22 +713,31 @@ export function uploadVideo( file, options = {} ) {
 	handle.upload = upload;
 
 	handle.pause = () => {
-		if ( state.paused || state.finished ) {
+		if ( state.paused || state.finished || state.aborted ) {
 			return;
 		}
 		state.paused = true;
-		upload.abort( false ).catch( () => {} );
+		// Aborting the creation request would not stop the server from
+		// creating the video and its pending attachment, and resuming would
+		// then create a second, orphaned one. While it is in flight the pause
+		// is only recorded; onUploadUrlAvailable applies it.
+		if ( upload.url ) {
+			haltForPause();
+		}
 		if ( typeof onPause === 'function' ) {
 			onPause();
 		}
 	};
 
 	handle.resume = () => {
-		if ( ! state.paused || state.finished ) {
+		if ( ! state.paused || state.finished || state.aborted ) {
 			return;
 		}
 		state.paused = false;
-		upload.start();
+		if ( state.halted ) {
+			state.halted = false;
+			upload.start();
+		}
 		if ( typeof onResume === 'function' ) {
 			onResume();
 		}

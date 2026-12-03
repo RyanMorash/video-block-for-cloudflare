@@ -195,6 +195,9 @@ export function normalizeConfig( input ) {
 		postId: parseInt( raw.postId || raw.post_id || 0, 10 ) || 0,
 		needsToken,
 		sources,
+		// Processing state from the server; `ready: null` means unknown.
+		status: raw.status ? String( raw.status ) : '',
+		ready: typeof raw.ready === 'boolean' ? raw.ready : null,
 		poster: raw.poster ? String( raw.poster ) : '',
 		title: raw.title ? String( raw.title ) : '',
 		description: raw.description ? String( raw.description ) : '',
@@ -214,6 +217,9 @@ export function normalizeConfig( input ) {
 		showCaptions: bool( raw.showCaptions, false ),
 		playbackRates: normalizeRates( raw.playbackRates ),
 		download,
+		// Private videos get their (signed) download URL from the token
+		// endpoint; `downloadViaToken: false` opts a player out.
+		downloadViaToken: needsToken && bool( raw.downloadViaToken, true ),
 		qualityMenu: bool( raw.qualityMenu, true ),
 		showTitle: bool( raw.showTitle, false ),
 		previewOnHover: normalizePreview( raw ),

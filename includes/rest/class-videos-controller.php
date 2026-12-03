@@ -346,6 +346,42 @@ final class Videos_Controller {
 	}
 
 	/**
+	 * Whether a Cloudflare video was uploaded by this site (`meta.wp_site`).
+	 * The account may be shared with other sites or used from the Cloudflare
+	 * dashboard; only administrators may act on those videos.
+	 *
+	 * @param array $video Cloudflare video object.
+	 * @return bool
+	 */
+	public static function belongs_to_site( array $video ): bool {
+		$site = isset( $video['meta']['wp_site'] ) && is_string( $video['meta']['wp_site'] ) ? $video['meta']['wp_site'] : '';
+		if ( '' === $site ) {
+			return false;
+		}
+		$normalize = static function ( $url ) {
+			$url = strtolower( untrailingslashit( trim( (string) $url ) ) );
+			return (string) preg_replace( '#^https?://(www\.)?#', '', $url );
+		};
+		return $normalize( $site ) === $normalize( home_url() );
+	}
+
+	/**
+	 * Whether the current user may act on Stream videos that are not in this
+	 * site's library and were not uploaded by it.
+	 *
+	 * @return bool
+	 */
+	public static function can_manage_account(): bool {
+		/**
+		 * Filters whether the current user may list, import or preview Stream
+		 * videos that were not uploaded by this site.
+		 *
+		 * @param bool $can Default: manage_options.
+		 */
+		return (bool) apply_filters( 'vbfc_can_manage_account_videos', current_user_can( 'manage_options' ) );
+	}
+
+	/**
 	 * GET /videos — remote listing.
 	 *
 	 * @param WP_REST_Request $request Request.
@@ -367,31 +403,65 @@ final class Videos_Controller {
 			}
 		}
 
-		try {
-			$result = Plugin::instance()->client()->list_videos( $query );
-		} catch ( Api_Exception $e ) {
-			return $e->to_wp_error();
-		}
+		$all_videos = self::can_manage_account();
+		$limit      = $query['limit'];
+		$filtered   = false;
+		$videos     = array();
+		$result     = array();
 
-		$videos = array();
-		foreach ( isset( $result['videos'] ) && is_array( $result['videos'] ) ? $result['videos'] : array() as $video ) {
-			if ( ! is_array( $video ) || empty( $video['uid'] ) ) {
-				continue;
+		// Non-administrators only see this site's videos (the account may be
+		// shared). Keep reading pages until the requested number is reached so
+		// cursor pagination (fewer than `limit` = last page) keeps working.
+		for ( $page = 0; $page < 5; $page++ ) {
+			try {
+				$result = Plugin::instance()->client()->list_videos( $query );
+			} catch ( Api_Exception $e ) {
+				if ( $page > 0 ) {
+					break;
+				}
+				return $e->to_wp_error();
 			}
-			$uid                    = Utils::sanitize_uid( (string) $video['uid'] );
-			$video['attachment_id'] = Attachment::find_by_uid( $uid );
-			$video['title']         = isset( $video['meta']['name'] ) && is_string( $video['meta']['name'] ) ? $video['meta']['name'] : '';
-			$video['state']         = isset( $video['status']['state'] ) ? (string) $video['status']['state'] : '';
-			$video['poster']        = empty( $video['requireSignedURLs'] ) ? Utils::thumbnail_url( $uid, array( 'height' => 180 ) ) : '';
-			$video['watch_url']     = Utils::watch_url( $uid );
-			$videos[]               = $video;
+
+			$page_videos = isset( $result['videos'] ) && is_array( $result['videos'] ) ? $result['videos'] : array();
+			$last        = '';
+			foreach ( $page_videos as $video ) {
+				if ( ! is_array( $video ) || empty( $video['uid'] ) ) {
+					continue;
+				}
+				$last                   = isset( $video['created'] ) && is_string( $video['created'] ) ? $video['created'] : $last;
+				$uid                    = Utils::sanitize_uid( (string) $video['uid'] );
+				$video['attachment_id'] = Attachment::find_by_uid( $uid );
+				if ( ! $all_videos && ! $video['attachment_id'] && ! self::belongs_to_site( $video ) ) {
+					$filtered = true;
+					continue;
+				}
+				if ( count( $videos ) >= $limit ) {
+					break;
+				}
+				$video['title']     = isset( $video['meta']['name'] ) && is_string( $video['meta']['name'] ) ? $video['meta']['name'] : '';
+				$video['state']     = isset( $video['status']['state'] ) ? (string) $video['status']['state'] : '';
+				$video['poster']    = empty( $video['requireSignedURLs'] ) ? Utils::thumbnail_url( $uid, array( 'height' => 180 ) ) : '';
+				$video['watch_url'] = Utils::watch_url( $uid );
+				$videos[]           = $video;
+			}
+
+			if ( $all_videos || count( $videos ) >= $limit || count( $page_videos ) < $limit || '' === $last ) {
+				break;
+			}
+			// Next remote page.
+			if ( $query['asc'] ) {
+				$query['after'] = $last;
+			} else {
+				$query['before'] = $last;
+			}
 		}
 
 		return rest_ensure_response(
 			array(
-				'videos' => $videos,
-				'total'  => $result['total'] ?? null,
-				'range'  => $result['range'] ?? null,
+				'videos'   => $videos,
+				'total'    => $filtered ? null : ( $result['total'] ?? null ),
+				'range'    => $result['range'] ?? null,
+				'filtered' => $filtered,
 			)
 		);
 	}
@@ -461,7 +531,13 @@ final class Videos_Controller {
 					}
 					Attachment::sync( $id );
 				} else {
-					$video          = $client->get_video( $uid );
+					if ( Attachment::find_by_original_uid( $uid ) ) {
+						return new WP_Error( 'vbfc_uid_in_use', __( 'This video is the original of a trimmed video in the media library and cannot be imported separately.', 'video-block-for-cloudflare' ), array( 'status' => 409 ) );
+					}
+					$video = $client->get_video( $uid );
+					if ( ! self::can_manage_account() && ! self::belongs_to_site( is_array( $video ) ? $video : array() ) ) {
+						return new WP_Error( 'vbfc_forbidden', __( 'Only administrators can import videos that were not uploaded from this site.', 'video-block-for-cloudflare' ), array( 'status' => 403 ) );
+					}
 					$args['status'] = isset( $video['status']['state'] ) ? (string) $video['status']['state'] : 'queued';
 					$id             = Attachment::create_for_uid( $uid, is_array( $video ) ? $video : array(), $args );
 					if ( $id && Attachment::is_processing( $id ) ) {
@@ -530,7 +606,12 @@ final class Videos_Controller {
 			$postarr['post_content'] = $description;
 		}
 		if ( count( $postarr ) > 1 ) {
-			$updated = wp_update_post( wp_slash( $postarr ), true );
+			// This route pushes the change to Stream itself below.
+			$updated = Attachment::without_push(
+				static function () use ( $postarr ) {
+					return wp_update_post( wp_slash( $postarr ), true );
+				}
+			);
 			if ( is_wp_error( $updated ) ) {
 				return $updated;
 			}
@@ -635,6 +716,11 @@ final class Videos_Controller {
 			}
 		} catch ( Api_Exception $e ) {
 			return $e->to_wp_error();
+		}
+
+		// The untrimmed original kept for "restore" must never be publicly playable.
+		if ( $privacy_changed ) {
+			$this->protect_original( $id );
 		}
 
 		if ( $description_changed && class_exists( Chapters::class ) ) {
@@ -817,6 +903,10 @@ final class Videos_Controller {
 		}
 
 		$this->switch_uid( $id, $new_uid );
+		if ( '' === $original ) {
+			// The trimmed-out footage must not stay publicly playable.
+			$this->protect_original( $id );
+		}
 		if ( is_array( $video ) ) {
 			Attachment::apply_remote( $id, $video );
 		}
@@ -859,6 +949,10 @@ final class Videos_Controller {
 
 		delete_post_meta( $id, '_vbfc_original_uid' );
 		$this->switch_uid( $id, $original );
+		// Make apply_remote() see a transition to ready so on_ready() rebuilds
+		// captions, downloads, privacy and chapters for the restored video.
+		update_post_meta( $id, '_vbfc_status', '' );
+		update_post_meta( $id, '_vbfc_ready', false );
 		if ( is_array( $video ) ) {
 			Attachment::apply_remote( $id, $video );
 		}
@@ -879,6 +973,25 @@ final class Videos_Controller {
 	}
 
 	/**
+	 * Require signed URLs on the untrimmed original kept for "restore": it is
+	 * not played by the site, and its uid must not expose trimmed-out footage.
+	 *
+	 * @param int $id Attachment id.
+	 * @return void
+	 */
+	private function protect_original( int $id ): void {
+		$original = Utils::sanitize_uid( (string) get_post_meta( $id, '_vbfc_original_uid', true ) );
+		if ( '' === $original || Attachment::get_uid( $id ) === $original ) {
+			return;
+		}
+		try {
+			Plugin::instance()->client()->update_video( $original, array( 'requireSignedURLs' => true ) );
+		} catch ( Api_Exception $e ) {
+			Attachment_Sync::log( sprintf( 'Could not require signed URLs on original %s: %s', $original, $e->getMessage() ) );
+		}
+	}
+
+	/**
 	 * Point an attachment at a different UID and reset per-video caches.
 	 *
 	 * @param int    $id  Attachment id.
@@ -893,6 +1006,9 @@ final class Videos_Controller {
 		update_post_meta( $id, '_vbfc_captions', array() );
 		update_post_meta( $id, '_vbfc_download_url', '' );
 		delete_post_meta( $id, '_vbfc_ready_uid' );
+		delete_post_meta( $id, '_vbfc_ready_attempts' );
+		delete_post_meta( $id, '_vbfc_captions_pending' );
+		delete_post_meta( $id, '_vbfc_processing_since' );
 		if ( '' !== $old ) {
 			wp_cache_delete( 'uid_' . $old, Attachment::CACHE_GROUP );
 		}

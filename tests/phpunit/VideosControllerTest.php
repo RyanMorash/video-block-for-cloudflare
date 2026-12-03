@@ -109,6 +109,50 @@ class VideosControllerTest extends VBFC_TestCase {
 		$this->assertSame( 0, Attachment::find_by_uid( CF_Mock::UID_CLIP ) );
 	}
 
+	public function test_import_of_other_sites_video_requires_admin() {
+		$other = 'cc22dd33ee44ff5566778899aabbccdd';
+		CF_Mock::set_video( $other, 'ready', array( 'meta' => array( 'wp_site' => 'https://another-site.example' ) ) );
+
+		$this->login( 'author' );
+		$this->assertErrorStatus( 403, $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'uid' => $other ) ) );
+		$this->assertSame( 0, Attachment::find_by_uid( $other ), 'Authors cannot claim videos of other sites on the account' );
+
+		$this->login( 'administrator' );
+		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'uid' => $other ) ) );
+	}
+
+	public function test_import_rejects_trimmed_original() {
+		$this->login();
+		$id = $this->create_stream_attachment();
+		update_post_meta( $id, '_vbfc_original_uid', CF_Mock::UID_PROCESSING );
+		$this->assertErrorStatus( 409, $this->rest( 'POST', '/vbfc/v1/videos/import', array( 'uid' => CF_Mock::UID_PROCESSING ) ) );
+		$this->assertSame( 0, Attachment::find_by_uid( CF_Mock::UID_PROCESSING ) );
+	}
+
+	public function test_list_hides_other_sites_videos_from_authors() {
+		$this->login( 'author' );
+		CF_Mock::respond(
+			'GET',
+			'#^/stream$#',
+			200,
+			array(
+				'success' => true,
+				'errors'  => array(),
+				'result'  => array(
+					array_merge( CF_Mock::video( CF_Mock::UID_READY ), array( 'meta' => array( 'wp_site' => 'https://another-site.example' ) ) ),
+					CF_Mock::video( CF_Mock::UID_PROCESSING, 'processing' ),
+				),
+				'total'   => 2,
+			)
+		);
+		$data = $this->rest( 'GET', '/vbfc/v1/videos' )->get_data();
+		$this->assertSame( array( CF_Mock::UID_PROCESSING ), wp_list_pluck( $data['videos'], 'uid' ) );
+
+		$this->login( 'administrator' );
+		$data = $this->rest( 'GET', '/vbfc/v1/videos' )->get_data();
+		$this->assertCount( 2, $data['videos'] );
+	}
+
 	public function test_import_not_configured() {
 		$this->unconfigure();
 		$this->login( 'author' );
@@ -386,6 +430,40 @@ class VideosControllerTest extends VBFC_TestCase {
 		$this->assertSame( '', (string) get_post_meta( $id, '_vbfc_original_uid', true ) );
 		$this->assertSame( 1, CF_Mock::count( 'DELETE', '#^/stream/' . CF_Mock::UID_CLIP . '$#' ), 'The clip is deleted on restore' );
 		$this->assertSame( CF_Mock::UID_READY, $response->get_data()['uid'] );
+	}
+
+	public function test_trim_protects_original_and_restore_rebuilds_side_effects() {
+		$this->login();
+		$id = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'privacy' => Privacy::PUBLIC ) );
+		update_post_meta( $id, '_vbfc_allow_download', true );
+		CF_Mock::reset();
+
+		$this->rest(
+			'POST',
+			'/vbfc/v1/videos/' . $id . '/clip',
+			array(
+				'start' => 2,
+				'end'   => 10,
+			)
+		);
+		$signed = CF_Mock::last_request( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#' );
+		$this->assertNotNull( $signed, 'The untrimmed original is updated on Stream' );
+		$this->assertTrue( $signed['json']['requireSignedURLs'], 'The trimmed-out footage is not left publicly playable' );
+
+		// The clip finished processing.
+		update_post_meta( $id, '_vbfc_status', 'ready' );
+		update_post_meta( $id, '_vbfc_ready', true );
+		update_post_meta( $id, '_vbfc_ready_uid', CF_Mock::UID_CLIP );
+		CF_Mock::reset();
+		CF_Mock::set_video( CF_Mock::UID_READY, 'ready', array( 'requireSignedURLs' => true ) );
+
+		$this->assertStatus( 200, $this->rest( 'POST', '/vbfc/v1/videos/' . $id . '/restore' ) );
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_ready_uid', true ), 'Restoring runs the ready side effects again' );
+		$this->assertNotEmpty( get_post_meta( $id, '_vbfc_captions', true ), 'Captions of the original are cached again' );
+		$this->assertSame( 1, CF_Mock::count( 'POST', '#^/stream/' . CF_Mock::UID_READY . '/downloads$#' ), 'Downloads are re-enabled' );
+		$unsign = CF_Mock::last_request( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#' );
+		$this->assertNotNull( $unsign );
+		$this->assertFalse( $unsign['json']['requireSignedURLs'], 'The restored public video is public again' );
 	}
 
 	public function test_clip_validation() {

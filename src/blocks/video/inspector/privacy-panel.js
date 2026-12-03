@@ -14,6 +14,32 @@ import { PrivacySelect, RatingSelect } from '../../../components';
 import { getEditorState, isPrivacySettingPrivate } from '../utils';
 
 /**
+ * Help text of the sharing toggle.
+ *
+ * @param {boolean} siteDisabled Sharing is turned off site-wide.
+ * @param {boolean} isPrivate    The video is private.
+ * @return {string} Help text.
+ */
+function getShareHelp( siteDisabled, isPrivate ) {
+	if ( siteDisabled ) {
+		return __(
+			'Sharing is turned off for the whole site in the plugin settings.',
+			'video-block-for-cloudflare'
+		);
+	}
+	if ( isPrivate ) {
+		return __(
+			'Private videos cannot be shared; the share button appears once the video is public.',
+			'video-block-for-cloudflare'
+		);
+	}
+	return __(
+		'Gives viewers the option to share the video link and embed code.',
+		'video-block-for-cloudflare'
+	);
+}
+
+/**
  * PrivacyPanel.
  *
  * @param {Object}   props               Props.
@@ -28,7 +54,8 @@ export default function PrivacyPanel( {
 	disabled = false,
 } ) {
 	const { privacySetting, allowDownload, displayEmbed, rating } = attributes;
-	const { defaultPrivacy, downloadDisabled, canSign } = getEditorState();
+	const { defaultPrivacy, downloadDisabled, canSign, shareMenuDisabled } =
+		getEditorState();
 	const isPrivate = isPrivacySettingPrivate( privacySetting );
 
 	return (
@@ -91,15 +118,12 @@ export default function PrivacyPanel( {
 					'Show sharing and embed options',
 					'video-block-for-cloudflare'
 				) }
-				checked={ displayEmbed !== false }
-				disabled={ disabled }
+				checked={ ! shareMenuDisabled && displayEmbed !== false }
+				disabled={ disabled || !! shareMenuDisabled }
 				onChange={ ( value ) =>
 					setAttributes( { displayEmbed: value } )
 				}
-				help={ __(
-					'Gives viewers the option to share the video link and embed code.',
-					'video-block-for-cloudflare'
-				) }
+				help={ getShareHelp( !! shareMenuDisabled, isPrivate ) }
 				__nextHasNoMarginBottom
 			/>
 

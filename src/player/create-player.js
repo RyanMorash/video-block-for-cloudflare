@@ -18,10 +18,15 @@ import { normalizeConfig } from './lib/config';
 import { addDownloadButton } from './lib/download-button';
 import { setupDomEvents } from './lib/events';
 import { hotkeys } from './lib/hotkeys';
+import {
+	isLanguageReady,
+	loadPlayerLanguage,
+	normalizeLanguage,
+} from './lib/language';
 import { setupPreviewOnHover } from './lib/preview-on-hover';
 import { setupQualityMenu } from './lib/quality';
 import { setupRatingGate } from './lib/rating-gate';
-import { t } from './lib/settings';
+import { getPlayerSettings, t } from './lib/settings';
 import { fetchPlaybackToken } from './lib/token';
 import { setupTextTracks } from './lib/tracks';
 
@@ -141,7 +146,7 @@ export function buildPlayerOptions( config, extra = {} ) {
  * @param {boolean}  [options.playOnReady]    Start playback once ready (e.g. after a facade click).
  * @param {Function} [options.onReady]        Called with the player when ready (and sources are set).
  * @param {Function} [options.onError]        Called with ( error, player ) on token / playback errors.
- * @param {Function} [options.fetchToken]     ( uid, postId ) => Promise<{hls, poster}> override (e.g. apiFetch based in wp-admin).
+ * @param {Function} [options.fetchToken]     ( uid, postId ) => Promise<{hls, poster, download}> override (e.g. apiFetch based in wp-admin).
  * @param {Object}   [options.videojsOptions] Extra video.js options.
  * @return {Object} The video.js player.
  */
@@ -176,13 +181,28 @@ export function createPlayer( containerEl, rawConfig, options = {} ) {
 	}
 	containerEl.appendChild( el );
 
+	// video.js only ships English; load the matching language pack. It is
+	// usually preloaded (see src/player/index.js); otherwise controls are
+	// re-labelled through `languagechange` once it arrives.
+	const language = normalizeLanguage( lang );
+	const languagePending = ! isLanguageReady( language );
+	const languageLoad = loadPlayerLanguage( language );
+
 	const player = videojs(
 		el,
 		buildPlayerOptions( config, {
-			language: lang ? lang.toLowerCase() : undefined,
+			language: language || undefined,
 			...( options.videojsOptions || {} ),
 		} )
 	);
+
+	if ( languagePending ) {
+		languageLoad.then( ( loaded ) => {
+			if ( loaded && ! player.isDisposed() ) {
+				player.trigger( 'languagechange' );
+			}
+		} );
+	}
 
 	const cleanups = [];
 	const state = {
@@ -201,6 +221,24 @@ export function createPlayer( containerEl, rawConfig, options = {} ) {
 		if ( typeof options.onError === 'function' ) {
 			options.onError( error, player );
 		}
+	};
+
+	// Private videos: the page cannot carry a download URL (it must be signed),
+	// so the token endpoint returns one when downloads are allowed. Applied on
+	// every token (initial and refresh) because the signed URL expires too.
+	const downloadViaToken =
+		config.needsToken &&
+		config.downloadViaToken &&
+		! getPlayerSettings().downloadDisabled;
+	const applyTokenDownload = ( data ) => {
+		if ( ! downloadViaToken || player.isDisposed() ) {
+			return;
+		}
+		config.download =
+			data && typeof data.download === 'string' && data.download
+				? data.download
+				: null;
+		addDownloadButton( player, config );
 	};
 
 	// Start time (applied once, after metadata so VHS honours it).
@@ -291,6 +329,7 @@ export function createPlayer( containerEl, rawConfig, options = {} ) {
 						player.poster( data.poster || data.thumbnail );
 					}
 					player.src( [ { src: data.hls, type: HLS_MIME_TYPE } ] );
+					applyTokenDownload( data );
 					finishReady();
 				} )
 				.catch( ( error ) => {
@@ -334,6 +373,7 @@ export function createPlayer( containerEl, rawConfig, options = {} ) {
 					}
 					player.error( null );
 					player.src( [ { src: data.hls, type: HLS_MIME_TYPE } ] );
+					applyTokenDownload( data );
 					player.one( 'loadedmetadata', () => {
 						if ( resumeAt > 0 ) {
 							player.currentTime( resumeAt );

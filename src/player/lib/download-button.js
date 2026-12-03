@@ -72,7 +72,8 @@ if ( ! videojs.getComponent( DOWNLOAD_COMPONENT ) ) {
 }
 
 /**
- * Add the download button to a player's control bar (before fullscreen).
+ * Add the download button to a player's control bar (before fullscreen), or
+ * update the URL of the existing one.
  *
  * @param {Object} player Player.
  * @param {Object} config Normalised config.
@@ -80,13 +81,17 @@ if ( ! videojs.getComponent( DOWNLOAD_COMPONENT ) ) {
  */
 export function addDownloadButton( player, config ) {
 	const controlBar = player.getChild( 'ControlBar' );
-	if ( ! controlBar || ! config.download ) {
+	if ( ! controlBar ) {
 		return null;
 	}
 	const existing = controlBar.getChild( DOWNLOAD_COMPONENT );
 	if ( existing ) {
-		existing.setUrl( config.download );
+		// Hides the button when the URL went away (e.g. token refresh).
+		existing.setUrl( config.download || null );
 		return existing;
+	}
+	if ( ! config.download ) {
+		return null;
 	}
 	const fullscreen = controlBar.getChild( 'FullscreenToggle' );
 	const children = controlBar.children();

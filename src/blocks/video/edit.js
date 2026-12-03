@@ -58,6 +58,11 @@ import {
 
 import './editor.scss';
 
+// Attributes of the video being replaced, keyed by block clientId. Kept outside
+// the component so a replace upload that survives a remount can still restore
+// them on cancel (see useUploadJob).
+const replacingSnapshots = new Map();
+
 // Attributes refreshed from the server whenever the video object changes.
 const ALWAYS_SYNCED = [ 'duration', 'videoRatio', 'isPrivate', 'src' ];
 // Attributes refreshed from the server only when a video is first loaded.
@@ -144,7 +149,6 @@ export default function VideoEdit( {
 	const [ errorMessage, setErrorMessage ] = useState( '' );
 	const [ modal, setModal ] = useState( null );
 	const [ playerRevision, setPlayerRevision ] = useState( 0 );
-	const replacingRef = useRef( null );
 	const playerRef = useRef( null );
 	const autoActionRef = useRef( '' );
 
@@ -185,8 +189,10 @@ export default function VideoEdit( {
 		}
 		const changes = {};
 		keys.forEach( ( attr ) => {
+			// A key present with an `undefined` value (e.g. an unrated video)
+			// clears the attribute; a missing key leaves it untouched.
 			if (
-				fromServer[ attr ] !== undefined &&
+				Object.prototype.hasOwnProperty.call( fromServer, attr ) &&
 				fromServer[ attr ] !== attributes[ attr ]
 			) {
 				changes[ attr ] = fromServer[ attr ];
@@ -216,8 +222,8 @@ export default function VideoEdit( {
 			if ( ! next.uid ) {
 				return;
 			}
-			if ( replacingRef.current ) {
-				replacingRef.current = null;
+			if ( replacingSnapshots.has( clientId ) ) {
+				replacingSnapshots.delete( clientId );
 				setAttributes( { ...VIDEO_SPECIFIC_ATTRIBUTES, ...next } );
 			} else {
 				setAttributes( next );
@@ -225,10 +231,11 @@ export default function VideoEdit( {
 			setErrorMessage( '' );
 			setPlayerRevision( ( value ) => value + 1 );
 		},
-		[ setAttributes ]
+		[ clientId, setAttributes ]
 	);
 
 	const uploadJob = useUploadJob( {
+		clientId,
 		postId,
 		privacy: privacySetting,
 		onComplete: applyVideo,
@@ -236,19 +243,19 @@ export default function VideoEdit( {
 	useLockSaving( uploadJob.isBusy, clientId );
 
 	const beginReplace = useCallback( () => {
-		if ( uid && ! replacingRef.current ) {
-			replacingRef.current = { ...attributes };
+		if ( uid && ! replacingSnapshots.has( clientId ) ) {
+			replacingSnapshots.set( clientId, { ...attributes } );
 			setAttributes( VIDEO_SPECIFIC_ATTRIBUTES );
 		}
-	}, [ uid, attributes, setAttributes ] );
+	}, [ uid, clientId, attributes, setAttributes ] );
 
 	const cancelJob = useCallback( () => {
 		uploadJob.cancel();
-		if ( replacingRef.current ) {
-			setAttributes( replacingRef.current );
-			replacingRef.current = null;
+		if ( replacingSnapshots.has( clientId ) ) {
+			setAttributes( replacingSnapshots.get( clientId ) );
+			replacingSnapshots.delete( clientId );
 		}
-	}, [ uploadJob, setAttributes ] );
+	}, [ clientId, uploadJob, setAttributes ] );
 
 	const onSelectFile = useCallback(
 		( file, replace = false ) => {
