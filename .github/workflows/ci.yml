@@ -160,7 +160,6 @@ jobs:
           restore-keys: wordpress-playground-${{ runner.os }}-
 
       - name: PHPUnit harness (composer)
-        if: matrix.recipe == 'phpunit'
         run: composer install --no-interaction --no-progress --prefer-dist --working-dir tests/codebox/harness
 
       - name: Validate all recipes

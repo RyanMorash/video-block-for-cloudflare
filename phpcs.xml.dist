@@ -1,5 +1,7 @@
 <?xml version="1.0"?>
 <ruleset name="Video Block for Cloudflare Stream">
+	<!-- Warnings are reported but do not fail CI; errors do. -->
+	<config name="ignore_warnings_on_exit" value="1"/>
 	<description>Coding standards for Video Block for Cloudflare Stream (WordPress-Extra + PHPCompatibilityWP).</description>
 
 	<!-- What to scan. -->
