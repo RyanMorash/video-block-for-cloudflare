@@ -1,0 +1,31 @@
+{
+	"$schema": "https://playground.wordpress.net/blueprint-schema.json",
+	"meta": {
+		"title": "Video Block for Cloudflare (PR #1 build)",
+		"author": "RyanMorash"
+	},
+	"landingPage": "/wp-admin/upload.php?page=vbfc",
+	"preferredVersions": {
+		"php": "8.3",
+		"wp": "latest"
+	},
+	"features": {
+		"networking": true
+	},
+	"login": true,
+	"steps": [
+		{
+			"step": "installPlugin",
+			"pluginData": {
+				"resource": "git:directory",
+				"url": "https://github.com/RyanMorash/video-block-for-cloudflare",
+				"ref": "playground",
+				"refType": "branch"
+			},
+			"options": {
+				"activate": true,
+				"targetFolderName": "video-block-for-cloudflare"
+			}
+		}
+	]
+}
