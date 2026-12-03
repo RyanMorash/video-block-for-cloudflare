@@ -1,0 +1,57 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "vbfc/latest-videos",
+  "version": "1.0.0",
+  "title": "Latest Cloudflare Stream Videos",
+  "category": "media",
+  "description": "A playlist of your newest Cloudflare Stream videos, kept up to date automatically as you upload.",
+  "keywords": [
+    "latest",
+    "recent",
+    "playlist",
+    "video",
+    "cloudflare",
+    "stream"
+  ],
+  "textdomain": "video-block-for-cloudflare",
+  "attributes": {
+    "count": {
+      "type": "number",
+      "default": 5,
+      "minimum": 1,
+      "maximum": 20
+    },
+    "layout": {
+      "type": "string",
+      "enum": [
+        "list",
+        "grid"
+      ],
+      "default": "list"
+    },
+    "showTitles": {
+      "type": "boolean",
+      "default": true
+    },
+    "showDurations": {
+      "type": "boolean",
+      "default": true
+    },
+    "autoplayNext": {
+      "type": "boolean",
+      "default": true
+    }
+  },
+  "supports": {
+    "align": [
+      "wide",
+      "full"
+    ],
+    "html": false,
+    "reusable": true
+  },
+  "editorScript": "file:./index.js",
+  "editorStyle": "file:./index.css",
+  "style": "vbfc-player"
+}

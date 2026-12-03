@@ -1,0 +1,1 @@
+"use strict";(Array.isArray(globalThis.webpackChunkvideo_block_for_cloudflare)?globalThis.webpackChunkvideo_block_for_cloudflare:globalThis.webpackChunkvideo_block_for_cloudflare=[]).push([[3446],{3639(o){o.exports={Color:"Colour"}}}]);

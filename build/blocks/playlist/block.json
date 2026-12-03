@@ -1,0 +1,77 @@
+{
+  "$schema": "https://schemas.wp.org/trunk/block.json",
+  "apiVersion": 3,
+  "name": "vbfc/playlist",
+  "version": "1.0.0",
+  "title": "Cloudflare Stream Playlist",
+  "category": "media",
+  "description": "A list of Cloudflare Stream videos played in a single player. Pick videos from your library, paste links, or show a saved playlist.",
+  "keywords": [
+    "playlist",
+    "video",
+    "cloudflare",
+    "stream",
+    "series"
+  ],
+  "textdomain": "video-block-for-cloudflare",
+  "attributes": {
+    "source": {
+      "type": "string",
+      "enum": [
+        "own",
+        "index"
+      ],
+      "default": "own"
+    },
+    "playlistId": {
+      "type": "string",
+      "default": ""
+    },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      },
+      "default": []
+    },
+    "title": {
+      "type": "string",
+      "default": ""
+    },
+    "showTitles": {
+      "type": "boolean",
+      "default": true
+    },
+    "showDurations": {
+      "type": "boolean",
+      "default": true
+    },
+    "layout": {
+      "type": "string",
+      "enum": [
+        "list",
+        "grid"
+      ],
+      "default": "list"
+    },
+    "autoplayNext": {
+      "type": "boolean",
+      "default": true
+    },
+    "loop": {
+      "type": "boolean",
+      "default": false
+    }
+  },
+  "supports": {
+    "align": [
+      "wide",
+      "full"
+    ],
+    "html": false,
+    "reusable": true
+  },
+  "editorScript": "file:./index.js",
+  "editorStyle": "file:./index.css",
+  "style": "vbfc-player"
+}
