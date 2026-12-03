@@ -518,6 +518,36 @@ class VideosControllerTest extends VBFC_TestCase {
 		$this->assertFalse( wp_next_scheduled( $hook, array( $id ) ), 'No retry left once confirmed' );
 	}
 
+	public function test_trim_after_interrupted_trim_still_protects_original() {
+		$hook = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_ORIGINAL_HOOK;
+		$meta = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_PENDING_META;
+		$this->login();
+		$id = $this->create_stream_attachment( CF_Mock::UID_READY, array( 'privacy' => Privacy::PUBLIC ) );
+
+		// A first trim died after recording the original but before the uid
+		// switch; its queued lock-down then found nothing to protect.
+		update_post_meta( $id, '_vbfc_original_uid', CF_Mock::UID_READY );
+		do_action( $hook, $id );
+		$this->assertSame( '', get_post_meta( $id, $meta, true ) );
+
+		CF_Mock::reset();
+		$response = $this->rest(
+			'POST',
+			'/vbfc/v1/videos/' . $id . '/clip',
+			array(
+				'start' => 2,
+				'end'   => 10,
+			)
+		);
+		$this->assertSame( 200, $response->get_status() );
+		$this->assertNotSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_uid', true ), 'Switched to the clip' );
+		$this->assertSame( CF_Mock::UID_READY, get_post_meta( $id, '_vbfc_original_uid', true ) );
+		$this->assertSame( 0, CF_Mock::count( 'DELETE', '#^/stream/' . CF_Mock::UID_READY . '$#' ), 'The original is not deleted as a superseded clip' );
+		$signed = CF_Mock::last_request( 'POST', '#^/stream/' . CF_Mock::UID_READY . '$#' );
+		$this->assertNotNull( $signed, 'The original is locked down' );
+		$this->assertTrue( $signed['json']['requireSignedURLs'] );
+	}
+
 	public function test_trim_original_protection_requires_confirmation() {
 		$hook = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_ORIGINAL_HOOK;
 		$meta = VideoBlockForCloudflare\Rest\Videos_Controller::PROTECT_PENDING_META;

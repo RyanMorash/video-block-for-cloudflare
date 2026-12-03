@@ -922,13 +922,18 @@ final class Videos_Controller {
 		}
 
 		$original = Utils::sanitize_uid( (string) get_post_meta( $id, '_vbfc_original_uid', true ) );
-		if ( '' === $original ) {
+		// Only a recorded original that differs from the played uid means the
+		// video is already trimmed. An original equal to the current uid is left
+		// over from a trim that died before the uid switch: treat it as untrimmed
+		// so the lock-down below is queued again.
+		$trimmed = '' !== $original && $original !== $uid;
+		if ( ! $trimmed ) {
 			update_post_meta( $id, '_vbfc_original_uid', $uid );
 			// Persist the pending lock-down (and its retry) before the uid
 			// switch, so a failure or crash past this point cannot leave the
 			// untrimmed footage publicly playable for good.
 			self::queue_protect_original( $id, $uid );
-		} elseif ( $original !== $uid ) {
+		} else {
 			// The previous clip is superseded; keep only the original and the new clip.
 			try {
 				Plugin::instance()->client()->delete_video( $uid );
@@ -938,7 +943,7 @@ final class Videos_Controller {
 		}
 
 		$this->switch_uid( $id, $new_uid );
-		if ( '' === $original || self::protection_pending( $id ) ) {
+		if ( ! $trimmed || self::protection_pending( $id ) ) {
 			// The trimmed-out footage must not stay publicly playable.
 			self::protect_original( $id );
 		}
