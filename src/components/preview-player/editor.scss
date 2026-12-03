@@ -1,0 +1,45 @@
+.vbfc-preview-player {
+	position: relative;
+	width: 100%;
+	aspect-ratio: 16 / 9;
+	background: #000;
+	overflow: hidden;
+
+	&__container,
+	&__holder {
+		position: absolute;
+		inset: 0;
+	}
+
+	&__container .video-js,
+	&__holder .video-js,
+	&__holder > video-js {
+		position: absolute;
+		inset: 0;
+		width: 100%;
+		height: 100%;
+	}
+
+	&__loading,
+	&__error {
+		position: absolute;
+		inset: 0;
+		display: flex;
+		align-items: center;
+		justify-content: center;
+		color: #fff;
+		font-size: 13px;
+		pointer-events: none;
+		z-index: 3;
+	}
+
+	&__loading .components-spinner {
+		margin: 0;
+	}
+
+	&__error {
+		padding: 16px;
+		text-align: center;
+		background: rgba(0, 0, 0, 0.7);
+	}
+}

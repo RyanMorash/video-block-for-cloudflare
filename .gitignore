@@ -1,0 +1,9 @@
+/node_modules/
+/vendor/
+/build/
+/artifacts/
+/.phpunit.result.cache
+*.log
+.DS_Store
+/tests/codebox/.phpunit-filter-*.recipe.json
+/.probe-out.txt

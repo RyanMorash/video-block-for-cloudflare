@@ -1,0 +1,10 @@
+{
+  "result": {
+    "notificationUrl": "http://example.org/wp-json/vbfc/v1/webhook",
+    "modified": "2026-11-28T14:05:00.000Z",
+    "secret": "85011ed3a913c6ad5f9cf6c5573cc0a7"
+  },
+  "success": true,
+  "errors": [],
+  "messages": []
+}

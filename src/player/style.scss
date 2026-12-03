@@ -1,0 +1,650 @@
+/**
+ * Video Block for Cloudflare Stream — player skin.
+ *
+ * Facade (poster + play button), aspect-ratio wrapper, video.js skin driven by
+ * the block colour custom properties, rating overlay, error state and the
+ * playlist layouts.
+ *
+ * Custom properties (set inline on `.vbfc-player` by the renderer):
+ *   --vbfc-seekbar  progress track colour
+ *   --vbfc-loaded   buffered colour
+ *   --vbfc-played   played colour (also the scrubber handle and volume level)
+ */
+
+$vbfc-break-medium: 782px;
+$vbfc-radius: 4px;
+
+.vbfc-player {
+	--vbfc-accent: var(--vbfc-played, #fff);
+	box-sizing: border-box;
+	max-width: 100%;
+	margin-left: auto;
+	margin-right: auto;
+
+	*,
+	*::before,
+	*::after {
+		box-sizing: inherit;
+	}
+
+	&.alignleft,
+	&.alignright {
+		max-width: 50%;
+	}
+
+	&.alignwide,
+	&.alignfull {
+		max-width: none;
+	}
+
+	.wp-element-caption {
+		margin-top: 0.5em;
+	}
+}
+
+/* ------------------------------------------------------------------------ */
+
+/* Wrapper & facade                                                         */
+
+/* ------------------------------------------------------------------------ */
+
+.vbfc-player__wrapper {
+	position: relative;
+	width: 100%;
+	aspect-ratio: 16 / 9;
+	overflow: hidden;
+	background: #000;
+	border-radius: inherit;
+
+	// Fallback for browsers without aspect-ratio.
+	@supports not (aspect-ratio: 1) {
+		height: 0;
+		padding-top: 56.25%;
+	}
+}
+
+.vbfc-player__facade {
+	position: absolute;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+	cursor: pointer;
+	color: #fff;
+
+	&.is-upgraded {
+		cursor: auto;
+	}
+}
+
+.vbfc-player__poster {
+	position: absolute;
+	inset: 0;
+	display: block;
+	width: 100%;
+	height: 100%;
+	max-width: none;
+	margin: 0;
+	object-fit: cover;
+	border: 0;
+}
+
+.vbfc-player__play {
+	position: absolute;
+	top: 50%;
+	left: 50%;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 64px;
+	height: 64px;
+	margin: 0;
+	padding: 0;
+	transform: translate(-50%, -50%);
+	border: 0;
+	border-radius: 50%;
+	background: transparent;
+	color: #fff;
+	cursor: pointer;
+	transition: transform 0.15s ease-out, opacity 0.15s ease-out;
+	-webkit-appearance: none;
+	appearance: none;
+
+	svg {
+		display: block;
+		width: 64px;
+		height: 64px;
+		filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.35));
+	}
+
+	.vbfc-player__play-bg {
+		fill: rgba(0, 0, 0, 0.6);
+		transition: fill 0.15s ease-out;
+	}
+
+	.vbfc-player__play-icon {
+		fill: currentcolor;
+	}
+
+	&:hover,
+	.vbfc-player__facade:hover & {
+		transform: translate(-50%, -50%) scale(1.08);
+
+		.vbfc-player__play-bg {
+			fill: var(--vbfc-played, rgba(0, 0, 0, 0.8));
+		}
+	}
+
+	&:focus {
+		outline: none;
+	}
+
+	&:focus-visible {
+		outline: 3px solid #fff;
+		outline-offset: 3px;
+		box-shadow: 0 0 0 6px rgba(0, 0, 0, 0.6);
+	}
+
+	@media (prefers-reduced-motion: reduce) {
+		transition: none;
+	}
+}
+
+.vbfc-player__facade noscript a {
+	position: absolute;
+	bottom: 1em;
+	left: 1em;
+	color: #fff;
+}
+
+/* ------------------------------------------------------------------------ */
+
+/* Error state                                                              */
+
+/* ------------------------------------------------------------------------ */
+
+.vbfc-player__error {
+	position: absolute;
+	inset: 0;
+	z-index: 3;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 1.5em;
+	background: rgba(0, 0, 0, 0.82);
+	color: #fff;
+	font-size: 15px;
+	line-height: 1.5;
+	text-align: center;
+}
+
+.vjs-vbfc.vbfc-has-error {
+
+	.vjs-big-play-button,
+	.vjs-control-bar,
+	.vjs-loading-spinner {
+		display: none !important;
+	}
+}
+
+/* ------------------------------------------------------------------------ */
+
+/* video.js skin                                                            */
+
+/* ------------------------------------------------------------------------ */
+
+.video-js.vjs-vbfc {
+	width: 100%;
+	height: 100%;
+	font-size: 11px;
+	font-family: inherit;
+	color: #fff;
+	background-color: #000;
+
+	&.vjs-fill {
+		position: absolute;
+		inset: 0;
+	}
+
+	.vjs-tech {
+		object-fit: contain;
+	}
+
+	.vjs-poster img {
+		object-fit: cover;
+	}
+
+	// Big play button: round, matches the facade so the upgrade is seamless.
+	.vjs-big-play-button {
+		width: 64px;
+		height: 64px;
+		margin: 0;
+		transform: translate(-50%, -50%);
+		border: 0;
+		border-radius: 50%;
+		background-color: rgba(0, 0, 0, 0.6);
+		font-size: 40px;
+		line-height: 64px;
+		transition: background-color 0.15s ease-out, transform 0.15s ease-out;
+
+		.vjs-icon-placeholder::before {
+			line-height: 64px;
+		}
+	}
+
+	&.vjs-big-play-centered .vjs-big-play-button {
+		top: 50%;
+		left: 50%;
+		margin: 0;
+	}
+
+	&:hover .vjs-big-play-button,
+	.vjs-big-play-button:focus {
+		background-color: var(--vbfc-played, rgba(0, 0, 0, 0.8));
+		transform: translate(-50%, -50%) scale(1.08);
+	}
+
+	.vjs-big-play-button:focus-visible {
+		outline: 3px solid #fff;
+		outline-offset: 3px;
+	}
+
+	// Control bar.
+	.vjs-control-bar {
+		background: linear-gradient(to top, rgba(0, 0, 0, 0.75), rgba(0, 0, 0, 0));
+		height: 3.6em;
+		align-items: center;
+	}
+
+	.vjs-control:focus-visible,
+	.vjs-menu-item:focus-visible {
+		outline: 2px solid #fff;
+		outline-offset: -2px;
+	}
+
+	// Seekbar colours.
+	.vjs-progress-holder {
+		background-color: var(--vbfc-seekbar, rgba(255, 255, 255, 0.3));
+		border-radius: 2px;
+	}
+
+	.vjs-load-progress {
+		background: transparent;
+
+		div {
+			background: var(--vbfc-loaded, rgba(255, 255, 255, 0.45));
+		}
+	}
+
+	.vjs-progress-holder .vjs-load-progress {
+		background: var(--vbfc-loaded, rgba(255, 255, 255, 0.3));
+		opacity: 0.85;
+	}
+
+	.vjs-play-progress {
+		background-color: var(--vbfc-played, #fff);
+		color: var(--vbfc-played, #fff);
+	}
+
+	.vjs-volume-level {
+		background-color: var(--vbfc-played, #fff);
+		color: var(--vbfc-played, #fff);
+	}
+
+	.vjs-slider:focus {
+		box-shadow: 0 0 0 2px var(--vbfc-played, #fff);
+		text-shadow: none;
+	}
+
+	// Chapter markers menu & menus.
+	.vjs-menu-button-popup .vjs-menu .vjs-menu-content {
+		background-color: rgba(20, 20, 20, 0.9);
+		border-radius: $vbfc-radius;
+	}
+
+	.vjs-menu li.vjs-selected,
+	.vjs-menu li.vjs-selected:focus,
+	.vjs-menu li.vjs-selected:hover {
+		background-color: #fff;
+		color: #111;
+	}
+
+	.vjs-chapters-button .vjs-menu {
+		width: 16em;
+		left: -6em;
+
+		.vjs-menu-content {
+			width: 16em;
+		}
+
+		.vjs-menu-item {
+			text-align: left;
+			text-transform: none;
+		}
+	}
+
+	// Title bar.
+	.vjs-title-bar {
+		background: linear-gradient(to bottom, rgba(0, 0, 0, 0.75), rgba(0, 0, 0, 0));
+		padding: 1em 1.25em 2em;
+	}
+
+	.vjs-title-bar-title {
+		font-size: 1.4em;
+	}
+
+	// Download button.
+	.vjs-vbfc-download {
+		cursor: pointer;
+
+		.vjs-icon-placeholder::before {
+			font-size: 1.8em;
+			line-height: 1.67;
+		}
+	}
+
+	// Text tracks sit above the control bar when it is visible.
+	&.vjs-user-active .vjs-text-track-display,
+	&.vjs-paused .vjs-text-track-display {
+		bottom: 3.6em;
+	}
+
+	// Compact controls in small players.
+	&.vjs-layout-tiny,
+	&.vjs-layout-x-small {
+
+		.vjs-skip-backward-10,
+		.vjs-skip-forward-10,
+		.vjs-vbfc-download,
+		.vjs-playback-rate {
+			display: none;
+		}
+	}
+}
+
+/* ------------------------------------------------------------------------ */
+
+/* Preview on hover                                                         */
+
+/* ------------------------------------------------------------------------ */
+
+.video-js.vjs-vbfc.vbfc-is-preview {
+	cursor: pointer;
+
+	.vjs-control-bar,
+	.vjs-title-bar,
+	.vjs-text-track-display,
+	.vjs-loading-spinner {
+		display: none !important;
+	}
+
+	&:not(.vbfc-preview-idle) .vjs-big-play-button {
+		display: none;
+	}
+
+	&.vbfc-preview-idle {
+
+		.vjs-poster {
+			display: block;
+		}
+
+		.vjs-big-play-button {
+			display: block;
+		}
+	}
+}
+
+/* ------------------------------------------------------------------------ */
+
+/* Rating overlay                                                           */
+
+/* ------------------------------------------------------------------------ */
+
+.vbfc-player__rating {
+	position: absolute;
+	inset: 0;
+	z-index: 4;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	padding: 1.5em;
+	background: rgba(0, 0, 0, 0.88);
+	color: #fff;
+	font-size: 15px;
+	line-height: 1.5;
+	text-align: center;
+	cursor: default;
+	backdrop-filter: blur(6px);
+}
+
+.vbfc-player__rating-inner {
+	max-width: 28em;
+}
+
+.vbfc-player__rating-badge {
+	display: inline-block;
+	margin-bottom: 0.75em;
+	padding: 0.15em 0.6em;
+	border: 2px solid currentcolor;
+	border-radius: $vbfc-radius;
+	font-weight: 700;
+	letter-spacing: 0.05em;
+}
+
+.vbfc-player__rating-text {
+	margin: 0 0 0.25em;
+	font-size: 1.15em;
+	font-weight: 600;
+}
+
+.vbfc-player__rating-advice {
+	margin: 0 0 1.25em;
+	opacity: 0.85;
+}
+
+.vbfc-player__rating-continue {
+	display: inline-block;
+	margin: 0;
+	padding: 0.6em 1.6em;
+	border: 0;
+	border-radius: $vbfc-radius;
+	background: #fff;
+	color: #111;
+	font: inherit;
+	font-weight: 600;
+	cursor: pointer;
+
+	&:hover {
+		background: var(--vbfc-played, #e0e0e0);
+		color: #111;
+	}
+
+	&:focus-visible {
+		outline: 3px solid #fff;
+		outline-offset: 3px;
+	}
+}
+
+.vjs-vbfc.vbfc-is-rating-gated {
+
+	.vjs-big-play-button,
+	.vjs-control-bar,
+	.vjs-title-bar {
+		display: none !important;
+	}
+}
+
+/* ------------------------------------------------------------------------ */
+
+/* Playlists                                                                */
+
+/* ------------------------------------------------------------------------ */
+
+.vbfc-playlist {
+	box-sizing: border-box;
+
+	*,
+	*::before,
+	*::after {
+		box-sizing: inherit;
+	}
+
+	.vbfc-playlist__title {
+		margin: 0 0 0.75em;
+	}
+
+	.vbfc-playlist__stage {
+		min-width: 0;
+
+		.vbfc-player {
+			margin: 0;
+			max-width: none;
+		}
+	}
+
+	.vbfc-playlist__entries {
+		margin: 0;
+		padding: 0;
+		list-style: none;
+	}
+
+	.vbfc-playlist__entry {
+		margin: 0;
+		padding: 0;
+	}
+
+	.vbfc-playlist__entry-button {
+		display: grid;
+		grid-template-columns: 120px 1fr auto;
+		grid-template-areas: "thumb title duration";
+		align-items: center;
+		gap: 0.75em;
+		width: 100%;
+		margin: 0;
+		padding: 0.5em;
+		border: 0;
+		border-radius: $vbfc-radius;
+		background: transparent;
+		color: inherit;
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		-webkit-appearance: none;
+		appearance: none;
+
+		img {
+			grid-area: thumb;
+			display: block;
+			width: 100%;
+			height: auto;
+			aspect-ratio: 16 / 9;
+			margin: 0;
+			object-fit: cover;
+			border-radius: calc(#{$vbfc-radius} - 1px);
+			background: #000;
+		}
+
+		&:hover {
+			background: rgba(127, 127, 127, 0.12);
+		}
+
+		&:focus {
+			outline: none;
+		}
+
+		&:focus-visible {
+			outline: 2px solid currentcolor;
+			outline-offset: 1px;
+		}
+	}
+
+	.vbfc-playlist__entry.is-active .vbfc-playlist__entry-button {
+		background: rgba(127, 127, 127, 0.2);
+		box-shadow: inset 3px 0 0 var(--vbfc-played, currentColor);
+	}
+
+	.vbfc-playlist__entry-title {
+		grid-area: title;
+		min-width: 0;
+		overflow: hidden;
+		font-weight: 600;
+		line-height: 1.35;
+		display: -webkit-box;
+		-webkit-line-clamp: 2;
+		-webkit-box-orient: vertical;
+	}
+
+	.vbfc-playlist__entry-duration {
+		grid-area: duration;
+		font-size: 0.85em;
+		font-variant-numeric: tabular-nums;
+		opacity: 0.75;
+	}
+
+	// List layout: stage + side list on wide screens.
+	&.is-layout-list {
+
+		.vbfc-playlist__entries {
+			margin-top: 0.75em;
+			max-height: 24em;
+			overflow-y: auto;
+		}
+
+		@media (min-width: $vbfc-break-medium) {
+			display: grid;
+			grid-template-columns: minmax(0, 2fr) minmax(220px, 1fr);
+			grid-template-areas:
+				"title title"
+				"stage entries";
+			gap: 1em;
+
+			.vbfc-playlist__title {
+				grid-area: title;
+				margin: 0;
+			}
+
+			.vbfc-playlist__stage {
+				grid-area: stage;
+			}
+
+			.vbfc-playlist__entries {
+				grid-area: entries;
+				margin-top: 0;
+				max-height: none;
+				align-self: stretch;
+				overflow-y: auto;
+				// Do not let the list grow taller than the stage.
+				contain: size;
+			}
+
+			.vbfc-playlist__entry-button {
+				grid-template-columns: 96px 1fr;
+				grid-template-areas:
+					"thumb title"
+					"thumb duration";
+				gap: 0.25em 0.75em;
+			}
+		}
+	}
+
+	// Grid layout: stage on top, entries as cards.
+	&.is-layout-grid {
+
+		.vbfc-playlist__entries {
+			display: grid;
+			grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+			gap: 1em;
+			margin-top: 1em;
+		}
+
+		.vbfc-playlist__entry-button {
+			grid-template-columns: 1fr auto;
+			grid-template-areas:
+				"thumb thumb"
+				"title duration";
+			gap: 0.5em;
+			height: 100%;
+			align-items: start;
+		}
+	}
+}

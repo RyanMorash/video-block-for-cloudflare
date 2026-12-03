@@ -1,0 +1,145 @@
+{
+  "schema": "wp-codebox/workspace-recipe/v1",
+  "metadata": {
+    "name": "vbfc-admin",
+    "description": "Browser-probe the Media \u2192 Cloudflare Stream dashboard (library, video details, playlists, stats, settings, upload) as an administrator against the Cloudflare API mock: the React app mounts, every route renders and there are no page errors."
+  },
+  "runtime": {
+    "backend": "wordpress",
+    "wp": "latest",
+    "phpVersion": "8.3"
+  },
+  "inputs": {
+    "extra_plugins": [
+      {
+        "source": "../..",
+        "slug": "video-block-for-cloudflare",
+        "pluginFile": "video-block-for-cloudflare/video-block-for-cloudflare.php",
+        "activate": true,
+        "metadata": {
+          "kind": "component",
+          "slug": "video-block-for-cloudflare"
+        }
+      },
+      {
+        "source": "./cf-api-mock",
+        "slug": "vbfc-cf-api-mock",
+        "pluginFile": "vbfc-cf-api-mock/cf-api-mock.php",
+        "loadAs": "mu-plugin",
+        "activate": false
+      }
+    ],
+    "pluginRuntime": {
+      "wpConfigDefines": {
+        "WP_HTTP_BLOCK_EXTERNAL": true
+      },
+      "healthProbes": [
+        {
+          "name": "vbfc-active",
+          "type": "plugin-active",
+          "pluginFile": "video-block-for-cloudflare/video-block-for-cloudflare.php"
+        }
+      ]
+    }
+  },
+  "artifacts": {
+    "directory": "../../artifacts/codebox/admin"
+  },
+  "workflow": {
+    "steps": [
+      {
+        "command": "wordpress.ensure-plugin-active",
+        "args": [
+          "plugin=video-block-for-cloudflare"
+        ]
+      },
+      {
+        "command": "wordpress.run-php",
+        "args": [
+          "code-file=./tests/codebox/seed.php"
+        ],
+        "timeoutMs": 120000
+      },
+      {
+        "command": "wordpress.browser-probe",
+        "args": [
+          "url=/wp-admin/upload.php?page=vbfc#/library",
+          "auth=wordpress-admin",
+          "wait-for=load",
+          "duration=4s",
+          "capture=console,errors,html,screenshot",
+          "assert=exists:#vbfc-admin .vbfc-admin__header",
+          "assert=exists:.vbfc-admin__header",
+          "assert=not-exists:#vbfc-admin .vbfc-admin__not-found",
+          "assert=no-page-errors",
+          "network-policy=block"
+        ],
+        "timeoutMs": 180000
+      },
+      {
+        "command": "wordpress.browser-probe",
+        "args": [
+          "url=/wp-admin/upload.php?page=vbfc#/settings",
+          "auth=wordpress-admin",
+          "wait-for=load",
+          "duration=4s",
+          "capture=console,errors,html,screenshot",
+          "assert=exists:#vbfc-admin .vbfc-admin__header",
+          "assert=exists:.vbfc-admin__main",
+          "assert=not-exists:#vbfc-admin .vbfc-admin__not-found",
+          "assert=no-page-errors",
+          "network-policy=block"
+        ],
+        "timeoutMs": 180000
+      },
+      {
+        "command": "wordpress.browser-probe",
+        "args": [
+          "url=/wp-admin/upload.php?page=vbfc#/playlists",
+          "auth=wordpress-admin",
+          "wait-for=load",
+          "duration=4s",
+          "capture=console,errors,html,screenshot",
+          "assert=exists:#vbfc-admin .vbfc-admin__header",
+          "assert=exists:.vbfc-admin__main",
+          "assert=not-exists:#vbfc-admin .vbfc-admin__not-found",
+          "assert=no-page-errors",
+          "network-policy=block"
+        ],
+        "timeoutMs": 180000
+      },
+      {
+        "command": "wordpress.browser-probe",
+        "args": [
+          "url=/wp-admin/upload.php?page=vbfc#/stats",
+          "auth=wordpress-admin",
+          "wait-for=load",
+          "duration=4s",
+          "capture=console,errors,html,screenshot",
+          "assert=exists:#vbfc-admin .vbfc-admin__header",
+          "assert=exists:.vbfc-chart",
+          "assert=not-exists:#vbfc-admin .vbfc-admin__not-found",
+          "assert=no-page-errors",
+          "network-policy=block"
+        ],
+        "timeoutMs": 180000
+      },
+      {
+        "command": "wordpress.browser-probe",
+        "args": [
+          "url=/wp-admin/upload.php?page=vbfc#/upload",
+          "auth=wordpress-admin",
+          "wait-for=load",
+          "duration=4s",
+          "capture=console,errors,html,screenshot",
+          "assert=exists:#vbfc-admin .vbfc-admin__header",
+          "assert=exists:.vbfc-admin__main",
+          "assert=not-exists:#vbfc-admin .vbfc-admin__not-found",
+          "assert=no-page-errors",
+          "network-policy=block"
+        ],
+        "timeoutMs": 180000
+      }
+    ]
+  }
+}

@@ -1,0 +1,45 @@
+.vbfc-timestamp-control {
+
+	&__row {
+		display: flex;
+		flex-direction: column;
+		gap: 8px;
+	}
+
+	&__inputs {
+		display: flex;
+		align-items: center;
+		gap: 2px;
+
+		&.is-disabled {
+			opacity: 0.6;
+		}
+
+		.components-input-control__container,
+		.components-base-control {
+			width: auto;
+		}
+
+		input[type="number"],
+		input[type="text"] {
+			width: 44px;
+			text-align: center;
+			-moz-appearance: textfield;
+
+			&::-webkit-outer-spin-button,
+			&::-webkit-inner-spin-button {
+				-webkit-appearance: none;
+				margin: 0;
+			}
+		}
+	}
+
+	&__divider {
+		font-weight: 600;
+		padding: 0 2px;
+	}
+
+	&__slider {
+		margin-bottom: 0;
+	}
+}

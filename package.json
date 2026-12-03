@@ -1,0 +1,39 @@
+{
+  "name": "video-block-for-cloudflare",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Cloudflare Stream video hosting for WordPress with a video.js player — VideoPress-style blocks, library and uploads.",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "build": "wp-scripts build --webpack-copy-php",
+    "start": "wp-scripts start --webpack-copy-php",
+    "lint:js": "wp-scripts lint-js src",
+    "lint:css": "wp-scripts lint-style 'src/**/*.scss'",
+    "test:js": "wp-scripts test-unit-js",
+    "check:videojs": "node -e \"const v=require('video.js/package.json').version;if(!v.startsWith('8.')){console.error('video.js must be 8.x, got '+v);process.exit(1)}console.log('video.js',v)\"",
+    "test:codebox": "node tests/codebox/run.mjs",
+    "plugin-zip": "wp-scripts plugin-zip"
+  },
+  "dependencies": {
+    "@tanstack/react-query": "^5.108.4",
+    "tus-js-client": "^4.3.1",
+    "video.js": "~8.24.1",
+    "videojs-contrib-quality-menu": "^1.0.4"
+  },
+  "devDependencies": {
+    "@wordpress/dataviews": "^22.2.0",
+    "@wordpress/icons": "^21.1.0",
+    "@wordpress/scripts": "^37.3.0"
+  },
+  "overrides": {
+    "video.js": "~8.24.1"
+  },
+  "files": [
+    "build",
+    "includes",
+    "video-block-for-cloudflare.php",
+    "uninstall.php",
+    "readme.txt",
+    "LICENSE"
+  ]
+}

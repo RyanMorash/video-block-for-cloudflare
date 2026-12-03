@@ -1,0 +1,12 @@
+{
+  "result": {
+    "default": {
+      "status": "ready",
+      "url": "https://customer-f33zs165nr7gyfy4.cloudflarestream.com/ea95132c15732412d22c1476fa83f27a/downloads/default.mp4",
+      "percentComplete": 100.0
+    }
+  },
+  "success": true,
+  "errors": [],
+  "messages": []
+}

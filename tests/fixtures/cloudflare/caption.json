@@ -1,0 +1,11 @@
+{
+  "result": {
+    "language": "en",
+    "label": "English",
+    "generated": false,
+    "status": "ready"
+  },
+  "success": true,
+  "errors": [],
+  "messages": []
+}

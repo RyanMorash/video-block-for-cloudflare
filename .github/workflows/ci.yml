@@ -1,0 +1,178 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # Pin wp-codebox to a known-good release tag; bump deliberately.
+  WP_CODEBOX_REF: v0.35.4
+  WP_CODEBOX_DIR: ${{ github.workspace }}/.wp-codebox
+  PLAYWRIGHT_BROWSERS_PATH: ${{ github.workspace }}/.ms-playwright
+
+jobs:
+  lint-build:
+    name: Lint & build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: npm ci
+        run: npm ci
+
+      - name: video.js major version guard
+        run: npm run check:videojs
+
+      - name: Lint JS
+        run: npm run lint:js
+
+      - name: Lint styles
+        run: npm run lint:css
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload build
+        uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: build
+          retention-days: 7
+
+  php-lint:
+    name: PHP ${{ matrix.php }} syntax
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        php: [ '7.4', '8.0', '8.1', '8.2', '8.3', '8.4' ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: ${{ matrix.php }}
+          coverage: none
+          tools: none
+      - name: php -l
+        run: |
+          set -euo pipefail
+          find . -name '*.php' \
+            -not -path './vendor/*' -not -path './node_modules/*' -not -path './build/*' \
+            -not -path './tests/*' -print0 \
+            | xargs -0 -n1 -P4 php -l > /dev/null
+          echo "Plugin PHP files parse on PHP ${{ matrix.php }}"
+      - name: php -l (tests)
+        if: matrix.php != '7.4'
+        run: find tests -name '*.php' -not -path 'tests/codebox/harness/*' -print0 | xargs -0 -n1 php -l > /dev/null
+
+  phpcs:
+    name: PHPCS (WordPress-Extra, PHPCompatibilityWP)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer:v2
+      - name: composer install
+        run: composer install --no-interaction --no-progress --prefer-dist
+      - name: phpcs
+        run: vendor/bin/phpcs --report-full --report-checkstyle=./phpcs-report.xml
+      - name: Annotate PR
+        if: always() && hashFiles('phpcs-report.xml') != ''
+        run: cs2pr ./phpcs-report.xml || true
+
+  codebox:
+    name: wp-codebox (${{ matrix.recipe }})
+    needs: lint-build
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        recipe: [ phpunit, smoke, editor, frontend, admin ]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          coverage: none
+          tools: composer:v2
+
+      - name: Download build
+        uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build
+
+      - name: Cache wp-codebox checkout
+        id: codebox-cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.WP_CODEBOX_DIR }}
+          key: wp-codebox-${{ env.WP_CODEBOX_REF }}-${{ runner.os }}
+
+      - name: Install wp-codebox
+        if: steps.codebox-cache.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$WP_CODEBOX_REF" https://github.com/Automattic/wp-codebox.git "$WP_CODEBOX_DIR"
+          cd "$WP_CODEBOX_DIR"
+          npm ci
+          npm run build
+
+      - name: Cache Playwright Chromium
+        if: matrix.recipe == 'editor' || matrix.recipe == 'frontend' || matrix.recipe == 'admin'
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PLAYWRIGHT_BROWSERS_PATH }}
+          key: playwright-${{ env.WP_CODEBOX_REF }}-${{ runner.os }}
+
+      - name: Install Chromium for wp-codebox
+        if: matrix.recipe == 'editor' || matrix.recipe == 'frontend' || matrix.recipe == 'admin'
+        working-directory: ${{ env.WP_CODEBOX_DIR }}
+        run: node ./node_modules/playwright/cli.js install --with-deps chromium
+
+      - name: Cache WordPress Playground downloads
+        uses: actions/cache@v4
+        with:
+          path: ~/.wordpress-playground
+          key: wordpress-playground-${{ runner.os }}-${{ github.run_id }}
+          restore-keys: wordpress-playground-${{ runner.os }}-
+
+      - name: PHPUnit harness (composer)
+        run: composer install --no-interaction --no-progress --prefer-dist --working-dir tests/codebox/harness
+
+      - name: Validate all recipes
+        run: node tests/codebox/run.mjs --validate-only
+
+      - name: Run ${{ matrix.recipe }} recipe
+        run: node tests/codebox/run.mjs ${{ matrix.recipe }} --artifacts "${{ runner.temp }}/codebox" --timeout 30m
+
+      - name: Upload artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: codebox-${{ matrix.recipe }}
+          path: ${{ runner.temp }}/codebox
+          if-no-files-found: ignore
+          retention-days: 14

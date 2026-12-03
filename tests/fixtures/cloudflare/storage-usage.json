@@ -1,0 +1,11 @@
+{
+  "result": {
+    "creator": null,
+    "totalStorageMinutes": 321.5,
+    "totalStorageMinutesLimit": 1000,
+    "videoCount": 4
+  },
+  "success": true,
+  "errors": [],
+  "messages": []
+}
